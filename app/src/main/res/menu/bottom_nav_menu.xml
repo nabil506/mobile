@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/nav_beranda"
+        android:icon="@drawable/ic_nav_home"
+        android:title="@string/nav_beranda" />
+    <item
+        android:id="@+id/nav_tugas"
+        android:icon="@drawable/ic_nav_tasks"
+        android:title="@string/nav_tugas" />
+    <item
+        android:id="@+id/nav_kalender"
+        android:icon="@drawable/ic_nav_calendar"
+        android:title="@string/nav_kalender" />
+    <item
+        android:id="@+id/nav_pengaturan"
+        android:icon="@drawable/ic_nav_settings"
+        android:title="@string/nav_pengaturan" />
+</menu>
