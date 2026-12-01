@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<network-security-config>
-    <!-- Izinkan koneksi HTTP lokal ke backend REST API (Android Emulator 10.0.2.2 & LAN) -->
-    <base-config cleartextTrafficPermitted="true" />
-</network-security-config>
