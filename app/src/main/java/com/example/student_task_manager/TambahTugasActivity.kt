@@ -55,8 +55,9 @@ class TambahTugasActivity : AppCompatActivity() {
             binding.btnSaveTask.text = "Perbarui Tugas"
             binding.etTaskTitle.setText(task.title)
             binding.etTaskDescription.setText(task.description)
-            selectedCourse = TaskRepository.courseOptions.firstOrNull { it.name == task.courseName }
-                ?: CourseOption(task.courseCode, task.courseName, task.lecturer)
+            selectedCourse = TaskRepository.courseOptions.firstOrNull {
+                it.id == task.courseId || it.code == task.courseCode || it.name == task.courseName
+            } ?: CourseOption(task.courseCode, task.courseName, task.lecturer, task.courseId)
             selectedDate = task.dueDate
             val parts = task.dueTime.split(":")
             selectedHour = parts.getOrNull(0)?.toIntOrNull() ?: 23
@@ -186,6 +187,7 @@ class TambahTugasActivity : AppCompatActivity() {
         val profileSemester = TaskRepository.getUserProfile().semester
 
         val existing = editingTask
+        binding.btnSaveTask.isEnabled = false
         if (existing != null) {
             val updated = existing.copy(
                 title = title,
@@ -196,10 +198,19 @@ class TambahTugasActivity : AppCompatActivity() {
                 dueDate = selectedDate,
                 dueTime = timeFormatted,
                 priority = selectedPriority,
-                reminderEnabled = binding.switchReminder.isChecked
+                reminderEnabled = binding.switchReminder.isChecked,
+                courseId = selectedCourse.id
             )
-            TaskRepository.updateTask(updated)
-            Toast.makeText(this, "Tugas berhasil diperbarui", Toast.LENGTH_SHORT).show()
+            TaskRepository.updateTask(updated) { ok, err ->
+                if (isFinishing || isDestroyed) return@updateTask
+                binding.btnSaveTask.isEnabled = true
+                if (ok) {
+                    Toast.makeText(this, "Tugas berhasil diperbarui di database", Toast.LENGTH_SHORT).show()
+                    finish()
+                } else {
+                    Toast.makeText(this, err ?: "Gagal memperbarui tugas", Toast.LENGTH_LONG).show()
+                }
+            }
         } else {
             val newTask = TaskItem(
                 title = title,
@@ -213,12 +224,20 @@ class TambahTugasActivity : AppCompatActivity() {
                 createdDate = LocalDate.now(),
                 priority = selectedPriority,
                 status = TaskStatus.NOT_STARTED,
-                reminderEnabled = binding.switchReminder.isChecked
+                reminderEnabled = binding.switchReminder.isChecked,
+                courseId = selectedCourse.id
             )
-            TaskRepository.addTask(newTask)
-            Toast.makeText(this, "Tugas baru berhasil disimpan", Toast.LENGTH_SHORT).show()
+            TaskRepository.addTask(newTask) { ok, err ->
+                if (isFinishing || isDestroyed) return@addTask
+                binding.btnSaveTask.isEnabled = true
+                if (ok) {
+                    Toast.makeText(this, "Tugas baru berhasil disimpan ke database", Toast.LENGTH_SHORT).show()
+                    finish()
+                } else {
+                    Toast.makeText(this, err ?: "Gagal menyimpan tugas", Toast.LENGTH_LONG).show()
+                }
+            }
         }
-        finish()
     }
 
     companion object {

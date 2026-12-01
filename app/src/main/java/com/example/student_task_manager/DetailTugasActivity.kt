@@ -50,11 +50,13 @@ class DetailTugasActivity : AppCompatActivity() {
         setupListeners()
         TaskRepository.addListener(repoListener)
         renderTask()
+        TaskRepository.refreshTaskDetail(taskId)
     }
 
     override fun onResume() {
         super.onResume()
         renderTask()
+        TaskRepository.refreshTaskDetail(taskId)
     }
 
     override fun onDestroy() {
@@ -117,7 +119,11 @@ class DetailTugasActivity : AppCompatActivity() {
         }
 
         binding.btnToggleComplete.setOnClickListener {
-            TaskRepository.toggleTaskCompleted(taskId)
+            TaskRepository.toggleTaskCompleted(taskId) { ok, err ->
+                if (!ok && !isFinishing && !isDestroyed) {
+                    Toast.makeText(this, err ?: "Gagal mengubah status tugas", Toast.LENGTH_LONG).show()
+                }
+            }
         }
 
         binding.btnDeleteTask.setOnClickListener {
@@ -271,7 +277,27 @@ class DetailTugasActivity : AppCompatActivity() {
             }
 
             subBinding.root.setOnClickListener {
-                TaskRepository.toggleSubTask(task.id, sub.id)
+                TaskRepository.toggleSubTask(task.id, sub.id) { ok, err ->
+                    if (!ok && !isFinishing && !isDestroyed) {
+                        Toast.makeText(this, err ?: "Gagal memperbarui subtugas", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            subBinding.root.setOnLongClickListener {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Hapus Subtugas?")
+                    .setMessage("Hapus subtugas \"${sub.title}\"?")
+                    .setPositiveButton("Hapus") { _, _ ->
+                        TaskRepository.deleteSubTask(task.id, sub.id) { ok, err ->
+                            if (!isFinishing && !isDestroyed) {
+                                val msg = if (ok) "Subtugas dihapus" else (err ?: "Gagal menghapus subtugas")
+                                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    .setNegativeButton("Batal", null)
+                    .show()
+                true
             }
             container.addView(subBinding.root)
         }
@@ -288,7 +314,15 @@ class DetailTugasActivity : AppCompatActivity() {
             .setPositiveButton("Tambah") { _, _ ->
                 val title = input.text?.toString()?.trim().orEmpty()
                 if (title.isNotEmpty()) {
-                    TaskRepository.addSubTask(taskId, title)
+                    TaskRepository.addSubTask(taskId, title) { ok, err ->
+                        if (!isFinishing && !isDestroyed) {
+                            if (ok) {
+                                Toast.makeText(this, "Subtugas ditambahkan", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(this, err ?: "Gagal menambah subtugas", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
                 }
             }
             .setNegativeButton("Batal", null)
@@ -300,9 +334,15 @@ class DetailTugasActivity : AppCompatActivity() {
             .setTitle("Hapus Tugas?")
             .setMessage("Tugas yang dihapus tidak dapat dikembalikan.")
             .setPositiveButton("Hapus") { _, _ ->
-                TaskRepository.deleteTask(taskId)
-                Toast.makeText(this, "Tugas berhasil dihapus", Toast.LENGTH_SHORT).show()
-                finish()
+                TaskRepository.deleteTask(taskId) { ok, err ->
+                    if (isFinishing || isDestroyed) return@deleteTask
+                    if (ok) {
+                        Toast.makeText(this, "Tugas berhasil dihapus dari database", Toast.LENGTH_SHORT).show()
+                        finish()
+                    } else {
+                        Toast.makeText(this, err ?: "Gagal menghapus tugas", Toast.LENGTH_LONG).show()
+                    }
+                }
             }
             .setNegativeButton("Batal", null)
             .show()

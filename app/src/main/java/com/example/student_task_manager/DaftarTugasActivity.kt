@@ -57,7 +57,13 @@ class DaftarTugasActivity : AppCompatActivity() {
         val content = binding.contentDaftarTugas
         adapter = TaskListAdapter(
             onTaskClick = { task -> NavigationHelper.openDetailTugas(this, task.id) },
-            onToggleComplete = { task -> TaskRepository.toggleTaskCompleted(task.id) }
+            onToggleComplete = { task ->
+                TaskRepository.toggleTaskCompleted(task.id) { ok, err ->
+                    if (!ok && !isFinishing && !isDestroyed) {
+                        android.widget.Toast.makeText(this, err ?: "Gagal memperbarui status tugas", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
         )
         content.recyclerTasks.layoutManager = LinearLayoutManager(this)
         content.recyclerTasks.adapter = adapter
@@ -141,6 +147,7 @@ class DaftarTugasActivity : AppCompatActivity() {
         super.onResume()
         findViewById<BottomNavigationView>(R.id.bottomNavigation).selectedItemId = R.id.nav_tugas
         renderTasks()
+        TaskRepository.refreshFromServer()
     }
 
     override fun onDestroy() {

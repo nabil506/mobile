@@ -79,6 +79,7 @@ class BerandaActivity : AppCompatActivity() {
         super.onResume()
         findViewById<BottomNavigationView>(R.id.bottomNavigation).selectedItemId = R.id.nav_beranda
         renderDashboard()
+        TaskRepository.refreshFromServer()
     }
 
     override fun onDestroy() {
@@ -231,7 +232,11 @@ class BerandaActivity : AppCompatActivity() {
             }
 
             itemBinding.btnCheckToggle.setOnClickListener {
-                TaskRepository.toggleTaskCompleted(task.id)
+                TaskRepository.toggleTaskCompleted(task.id) { ok, err ->
+                    if (!ok && !isFinishing && !isDestroyed) {
+                        android.widget.Toast.makeText(this, err ?: "Gagal memperbarui status tugas", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
             }
             itemBinding.root.setOnClickListener {
                 NavigationHelper.openDetailTugas(this, task.id)

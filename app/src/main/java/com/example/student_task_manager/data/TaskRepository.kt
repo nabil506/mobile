@@ -2,6 +2,9 @@ package com.example.student_task_manager.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import com.example.student_task_manager.model.AppPreferences
 import com.example.student_task_manager.model.AppThemeMode
 import com.example.student_task_manager.model.CourseOption
@@ -14,13 +17,18 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
 import java.util.UUID
+import java.util.concurrent.Executors
 
 object TaskRepository {
 
+    private const val TAG = "TaskRepository"
     private const val PREF_NAME = "student_task_manager_prefs"
     private const val KEY_TASKS = "tasks_json"
     private const val KEY_PROFILE = "profile_json"
     private const val KEY_PREFS = "app_prefs_json"
+
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private var prefs: SharedPreferences? = null
     private val tasks = mutableListOf<TaskItem>()
@@ -29,20 +37,23 @@ object TaskRepository {
     private val listeners = mutableSetOf<() -> Unit>()
     private var initialized = false
 
-    val courseOptions: List<CourseOption> = listOf(
-        CourseOption("IF3024", "Pemrograman Android", "Dr. Ir. Budi Raharjo, M.T."),
-        CourseOption("IF2011", "Basis Data", "Prof. Dr. Rina Kusuma, M.Kom."),
-        CourseOption("IF4032", "Data Mining", "Dr. Hendra Wijaya, M.Sc."),
-        CourseOption("IF2014", "Sistem Operasi", "Ir. Agus Santoso, M.T."),
-        CourseOption("IF3170", "Sistem Cerdas & AI", "Dr. Sari Wulandari, M.Kom."),
-        CourseOption("IF3018", "Jaringan Komputer", "Dimas Pratama, S.Kom., M.T.")
+    private val defaultCourses: List<CourseOption> = listOf(
+        CourseOption("IF3024", "Pemrograman Android", "Dr. Ir. Budi Raharjo, M.T.", id = 1),
+        CourseOption("IF2011", "Basis Data", "Dr. Siti Aminah, M.Kom.", id = 2),
+        CourseOption("IF4032", "Data Mining", "Prof. Hendra Wijaya, Ph.D.", id = 3),
+        CourseOption("IF2014", "Sistem Operasi", "Ahmad Fauzi, M.T.", id = 4),
+        CourseOption("IF3110", "Sistem Cerdas & AI", "Dr. Rina Kusuma, M.Sc.", id = 5)
     )
+
+    var courseOptions: List<CourseOption> = defaultCourses
+        private set
 
     fun init(context: Context) {
         if (initialized) return
         prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         loadFromPrefs()
         initialized = true
+        refreshFromServer()
     }
 
     fun addListener(listener: () -> Unit) {
@@ -65,119 +76,297 @@ object TaskRepository {
 
     fun getAppPreferences(): AppPreferences = appPreferences
 
-    fun addTask(task: TaskItem) {
-        tasks.add(0, task)
-        saveTasks()
-        notifyListeners()
-    }
+    fun refreshFromServer(onDone: ((Boolean, String?) -> Unit)? = null) {
+        ioExecutor.execute {
+            try {
+                val payload = TaskApiClient.fetchBootstrap()
+                mainHandler.post {
+                    if (payload.courses.isNotEmpty()) {
+                        courseOptions = payload.courses
+                    }
+                    payload.profile?.let {
+                        userProfile = it
+                        saveProfile()
+                    }
+                    payload.preferences?.let {
+                        appPreferences = it.copy(googleCalendarSynced = appPreferences.googleCalendarSynced)
+                        savePreferences()
+                    }
 
-    fun updateTask(updated: TaskItem) {
-        val index = tasks.indexOfFirst { it.id == updated.id }
-        if (index != -1) {
-            tasks[index] = updated
-            saveTasks()
-            notifyListeners()
-        }
-    }
+                    val existingById = tasks.associateBy { it.id }
+                    val merged = payload.tasks.map { incoming ->
+                        val prev = existingById[incoming.id]
+                        if (prev != null && incoming.subTasks.isEmpty() && prev.subTasks.isNotEmpty()) {
+                            incoming.copy(
+                                subTasks = prev.subTasks,
+                                repoLink = incoming.repoLink.ifBlank { prev.repoLink },
+                                attachmentName = incoming.attachmentName.ifBlank { prev.attachmentName }
+                            )
+                        } else {
+                            incoming
+                        }
+                    }
 
-    fun deleteTask(taskId: String) {
-        val removed = tasks.removeAll { it.id == taskId }
-        if (removed) {
-            saveTasks()
-            notifyListeners()
-        }
-    }
-
-    fun toggleTaskCompleted(taskId: String) {
-        val index = tasks.indexOfFirst { it.id == taskId }
-        if (index != -1) {
-            val current = tasks[index]
-            val newStatus = if (current.status == TaskStatus.COMPLETED) {
-                TaskStatus.IN_PROGRESS
-            } else {
-                TaskStatus.COMPLETED
-            }
-            val updatedSubTasks = if (newStatus == TaskStatus.COMPLETED) {
-                current.subTasks.map { it.copy(isCompleted = true, inProgress = false) }
-            } else {
-                current.subTasks
-            }
-            tasks[index] = current.copy(status = newStatus, subTasks = updatedSubTasks)
-            saveTasks()
-            notifyListeners()
-        }
-    }
-
-    fun toggleSubTask(taskId: String, subTaskId: String) {
-        val index = tasks.indexOfFirst { it.id == taskId }
-        if (index == -1) return
-        val task = tasks[index]
-        val updatedSubs = task.subTasks.map { sub ->
-            if (sub.id == subTaskId) {
-                sub.copy(isCompleted = !sub.isCompleted, inProgress = false)
-            } else {
-                sub
+                    tasks.clear()
+                    tasks.addAll(merged)
+                    saveTasks()
+                    notifyListeners()
+                    onDone?.invoke(true, null)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Gagal memuat data dari server: ${e.message}", e)
+                mainHandler.post {
+                    onDone?.invoke(false, friendlyError(e))
+                }
             }
         }
-        val allDone = updatedSubs.isNotEmpty() && updatedSubs.all { it.isCompleted }
-        val anyDone = updatedSubs.any { it.isCompleted }
-        val newStatus = when {
-            allDone -> TaskStatus.COMPLETED
-            anyDone -> TaskStatus.IN_PROGRESS
-            else -> TaskStatus.NOT_STARTED
+    }
+
+    fun refreshTaskDetail(taskId: String, onDone: ((Boolean, String?) -> Unit)? = null) {
+        if (taskId.toIntOrNull() == null) {
+            onDone?.invoke(false, "ID tugas bukan ID server")
+            return
         }
-        tasks[index] = task.copy(subTasks = updatedSubs, status = newStatus)
-        saveTasks()
-        notifyListeners()
-    }
-
-    fun addSubTask(taskId: String, title: String) {
-        val index = tasks.indexOfFirst { it.id == taskId }
-        if (index == -1) return
-        val task = tasks[index]
-        val updatedSubs = task.subTasks + SubTask(title = title)
-        val newStatus = if (task.status == TaskStatus.COMPLETED) TaskStatus.IN_PROGRESS else task.status
-        tasks[index] = task.copy(subTasks = updatedSubs, status = newStatus)
-        saveTasks()
-        notifyListeners()
-    }
-
-    fun clearCompletedTasks(): Int {
-        val completedCount = tasks.count { it.status == TaskStatus.COMPLETED }
-        if (completedCount > 0) {
-            tasks.removeAll { it.status == TaskStatus.COMPLETED }
-            saveTasks()
-            notifyListeners()
+        ioExecutor.execute {
+            try {
+                val detailed = TaskApiClient.fetchTaskDetail(taskId)
+                mainHandler.post {
+                    upsertTaskLocal(detailed)
+                    onDone?.invoke(true, null)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Gagal memuat detail tugas $taskId: ${e.message}", e)
+                mainHandler.post {
+                    onDone?.invoke(false, friendlyError(e))
+                }
+            }
         }
-        return completedCount
     }
 
-    fun updateUserProfile(profile: UserProfile) {
-        userProfile = profile
-        saveProfile()
-        notifyListeners()
+    fun addTask(task: TaskItem, onResult: ((Boolean, String?) -> Unit)? = null) {
+        val courseId = resolveCourseId(task)
+        ioExecutor.execute {
+            try {
+                val created = TaskApiClient.createTask(task, courseId)
+                mainHandler.post {
+                    tasks.removeAll { it.id == created.id }
+                    tasks.add(0, created)
+                    saveTasks()
+                    notifyListeners()
+                    onResult?.invoke(true, null)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Gagal menambah tugas ke server: ${e.message}", e)
+                mainHandler.post {
+                    onResult?.invoke(false, friendlyError(e))
+                }
+            }
+        }
     }
 
-    fun updatePreferences(newPrefs: AppPreferences) {
+    fun updateTask(updated: TaskItem, onResult: ((Boolean, String?) -> Unit)? = null) {
+        val courseId = resolveCourseId(updated)
+        ioExecutor.execute {
+            try {
+                val saved = TaskApiClient.updateTask(updated, courseId)
+                mainHandler.post {
+                    upsertTaskLocal(saved)
+                    onResult?.invoke(true, null)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Gagal memperbarui tugas ${updated.id}: ${e.message}", e)
+                mainHandler.post {
+                    onResult?.invoke(false, friendlyError(e))
+                }
+            }
+        }
+    }
+
+    fun deleteTask(taskId: String, onResult: ((Boolean, String?) -> Unit)? = null) {
+        ioExecutor.execute {
+            try {
+                TaskApiClient.deleteTask(taskId)
+                mainHandler.post {
+                    tasks.removeAll { it.id == taskId }
+                    saveTasks()
+                    notifyListeners()
+                    onResult?.invoke(true, null)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Gagal menghapus tugas $taskId: ${e.message}", e)
+                mainHandler.post {
+                    onResult?.invoke(false, friendlyError(e))
+                }
+            }
+        }
+    }
+
+    fun toggleTaskCompleted(taskId: String, onResult: ((Boolean, String?) -> Unit)? = null) {
+        ioExecutor.execute {
+            try {
+                val updated = TaskApiClient.toggleTaskCompleted(taskId)
+                mainHandler.post {
+                    upsertTaskLocal(updated)
+                    onResult?.invoke(true, null)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Gagal mengubah status tugas $taskId: ${e.message}", e)
+                mainHandler.post {
+                    onResult?.invoke(false, friendlyError(e))
+                }
+            }
+        }
+    }
+
+    fun toggleSubTask(taskId: String, subTaskId: String, onResult: ((Boolean, String?) -> Unit)? = null) {
+        ioExecutor.execute {
+            try {
+                val updated = TaskApiClient.toggleSubTask(taskId, subTaskId)
+                mainHandler.post {
+                    upsertTaskLocal(updated)
+                    onResult?.invoke(true, null)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Gagal mengubah status subtugas $subTaskId: ${e.message}", e)
+                mainHandler.post {
+                    onResult?.invoke(false, friendlyError(e))
+                }
+            }
+        }
+    }
+
+    fun addSubTask(taskId: String, title: String, onResult: ((Boolean, String?) -> Unit)? = null) {
+        ioExecutor.execute {
+            try {
+                val updated = TaskApiClient.addSubTask(taskId, title)
+                mainHandler.post {
+                    upsertTaskLocal(updated)
+                    onResult?.invoke(true, null)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Gagal menambah subtugas pada tugas $taskId: ${e.message}", e)
+                mainHandler.post {
+                    onResult?.invoke(false, friendlyError(e))
+                }
+            }
+        }
+    }
+
+    fun deleteSubTask(taskId: String, subTaskId: String, onResult: ((Boolean, String?) -> Unit)? = null) {
+        ioExecutor.execute {
+            try {
+                val updated = TaskApiClient.deleteSubTask(taskId, subTaskId)
+                mainHandler.post {
+                    if (updated != null) {
+                        upsertTaskLocal(updated)
+                    } else {
+                        refreshTaskDetail(taskId)
+                    }
+                    onResult?.invoke(true, null)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Gagal menghapus subtugas $subTaskId: ${e.message}", e)
+                mainHandler.post {
+                    onResult?.invoke(false, friendlyError(e))
+                }
+            }
+        }
+    }
+
+    fun clearCompletedTasks(onResult: ((Boolean, Int, String?) -> Unit)? = null) {
+        ioExecutor.execute {
+            try {
+                val removedCount = TaskApiClient.clearCompletedTasks()
+                mainHandler.post {
+                    tasks.removeAll { it.status == TaskStatus.COMPLETED }
+                    saveTasks()
+                    notifyListeners()
+                    onResult?.invoke(true, removedCount, null)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Gagal menghapus tugas selesai: ${e.message}", e)
+                mainHandler.post {
+                    onResult?.invoke(false, 0, friendlyError(e))
+                }
+            }
+        }
+    }
+
+    fun updateUserProfile(profile: UserProfile, onResult: ((Boolean, String?) -> Unit)? = null) {
+        ioExecutor.execute {
+            try {
+                val saved = TaskApiClient.updateProfile(profile)
+                mainHandler.post {
+                    userProfile = saved
+                    saveProfile()
+                    notifyListeners()
+                    onResult?.invoke(true, null)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Gagal memperbarui profil: ${e.message}", e)
+                mainHandler.post {
+                    onResult?.invoke(false, friendlyError(e))
+                }
+            }
+        }
+    }
+
+    fun updatePreferences(newPrefs: AppPreferences, onResult: ((Boolean, String?) -> Unit)? = null) {
         appPreferences = newPrefs
         savePreferences()
         notifyListeners()
+
+        ioExecutor.execute {
+            try {
+                val saved = TaskApiClient.updatePreferences(newPrefs)
+                mainHandler.post {
+                    appPreferences = saved
+                    savePreferences()
+                    notifyListeners()
+                    onResult?.invoke(true, null)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Gagal memperbarui pengaturan: ${e.message}", e)
+                mainHandler.post {
+                    onResult?.invoke(false, friendlyError(e))
+                }
+            }
+        }
+    }
+
+    private fun upsertTaskLocal(task: TaskItem) {
+        val index = tasks.indexOfFirst { it.id == task.id }
+        if (index != -1) {
+            tasks[index] = task
+        } else {
+            tasks.add(0, task)
+        }
+        saveTasks()
+        notifyListeners()
+    }
+
+    private fun resolveCourseId(task: TaskItem): Int {
+        val matched = courseOptions.firstOrNull {
+            it.code.equals(task.courseCode, ignoreCase = true) ||
+                it.name.equals(task.courseName, ignoreCase = true)
+        }
+        if (matched != null && matched.id > 0) return matched.id
+        if (task.courseId > 0) return task.courseId
+        return courseOptions.firstOrNull()?.id ?: 1
+    }
+
+    private fun friendlyError(e: Exception): String {
+        return when (e) {
+            is ApiException -> e.message ?: "Permintaan ke server gagal"
+            else -> "Tidak dapat terhubung ke server (${TaskApiClient.BASE_URL}). Pastikan server PHP menyala."
+        }
     }
 
     private fun loadFromPrefs() {
-        val sp = prefs
-        if (sp == null) {
-            tasks.clear()
-            tasks.addAll(createSampleTasks())
-            return
-        }
+        val sp = prefs ?: return
 
         val tasksJson = sp.getString(KEY_TASKS, null)
-        if (tasksJson.isNullOrBlank()) {
-            tasks.clear()
-            tasks.addAll(createSampleTasks())
-            saveTasks()
-        } else {
+        if (!tasksJson.isNullOrBlank()) {
             runCatching {
                 val arr = JSONArray(tasksJson)
                 tasks.clear()
@@ -186,7 +375,6 @@ object TaskRepository {
                 }
             }.onFailure {
                 tasks.clear()
-                tasks.addAll(createSampleTasks())
             }
         }
 
@@ -200,7 +388,8 @@ object TaskRepository {
                     university = obj.optString("university", userProfile.university),
                     nim = obj.optString("nim", userProfile.nim),
                     semester = obj.optString("semester", userProfile.semester),
-                    isActive = obj.optBoolean("isActive", true)
+                    isActive = obj.optBoolean("isActive", true),
+                    email = obj.optString("email", userProfile.email)
                 )
             }
         }
@@ -234,6 +423,7 @@ object TaskRepository {
             put("nim", userProfile.nim)
             put("semester", userProfile.semester)
             put("isActive", userProfile.isActive)
+            put("email", userProfile.email)
         }
         prefs?.edit()?.putString(KEY_PROFILE, obj.toString())?.apply()
     }
@@ -251,6 +441,7 @@ object TaskRepository {
 
     private fun taskToJson(task: TaskItem): JSONObject = JSONObject().apply {
         put("id", task.id)
+        put("courseId", task.courseId)
         put("title", task.title)
         put("courseCode", task.courseCode)
         put("courseName", task.courseName)
@@ -313,179 +504,8 @@ object TaskRepository {
             reminderEnabled = obj.optBoolean("reminderEnabled", true),
             repoLink = obj.optString("repoLink", ""),
             attachmentName = obj.optString("attachmentName", ""),
-            subTasks = subs
-        )
-    }
-
-    private fun createSampleTasks(): List<TaskItem> {
-        val today = LocalDate.now()
-        return listOf(
-            TaskItem(
-                id = "task-1",
-                title = "Proyek Akhir Aplikasi Mobile",
-                courseCode = "IF3024",
-                courseName = "Pemrograman Android",
-                semesterLabel = "Semester 5",
-                lecturer = "Dr. Ir. Budi Raharjo, M.T.",
-                description = "Buatlah aplikasi mobile berbasis Android menggunakan Kotlin dan XML/Jetpack Compose. Fitur wajib meliputi autentikasi, room database lokal, dan navigasi bottom bar. Kumpulkan source code via GitHub repo dan sertakan video demo berdurasi maksimal 5 menit.",
-                dueDate = today.plusDays(1),
-                dueTime = "23:59",
-                createdDate = today.minusDays(8),
-                category = "Praktikum & Proyek",
-                weightLabel = "Bobot: 30% Nilai",
-                priority = TaskPriority.HIGH,
-                status = TaskStatus.IN_PROGRESS,
-                reminderEnabled = true,
-                repoLink = "github.com/org/repo-template",
-                attachmentName = "Pedoman_Proyek_2024.pdf",
-                subTasks = listOf(
-                    SubTask("sub-1", "Desain mockup UI Figma", isCompleted = true),
-                    SubTask("sub-2", "Setup repository GitHub dan project base", isCompleted = true),
-                    SubTask("sub-3", "Implementasi Room Database & ViewModel", isCompleted = false, inProgress = true),
-                    SubTask("sub-4", "Uji coba APK di emulator dan device fisik", isCompleted = false)
-                )
-            ),
-            TaskItem(
-                id = "task-2",
-                title = "Laporan Normalisasi Database",
-                courseCode = "IF2011",
-                courseName = "Basis Data",
-                semesterLabel = "Semester 5",
-                lecturer = "Prof. Dr. Rina Kusuma, M.Kom.",
-                description = "Normalisasi 1NF sampai 3NF skema toko ritel online beserta diagram ketergantungan fungsional dan skrip DDL SQL lengkap.",
-                dueDate = today.plusDays(3),
-                dueTime = "17:00",
-                createdDate = today.minusDays(5),
-                category = "Tugas Individu",
-                weightLabel = "Bobot: 15% Nilai",
-                priority = TaskPriority.MEDIUM,
-                status = TaskStatus.NOT_STARTED,
-                reminderEnabled = true,
-                attachmentName = "Studi_Kasus_Ritel_3NF.pdf",
-                subTasks = listOf(
-                    SubTask("sub-2-1", "Identifikasi atribut unnormalized", isCompleted = false),
-                    SubTask("sub-2-2", "Transformasi 1NF, 2NF, dan 3NF", isCompleted = false),
-                    SubTask("sub-2-3", "Susun laporan PDF & ekspor SQL", isCompleted = false)
-                )
-            ),
-            TaskItem(
-                id = "task-3",
-                title = "Implementasi Algoritma K-Means",
-                courseCode = "IF4032",
-                courseName = "Data Mining",
-                semesterLabel = "Semester 5",
-                lecturer = "Dr. Hendra Wijaya, M.Sc.",
-                description = "Eksperimen klasterisasi dataset pelanggan mall menggunakan Python (scikit-learn) dengan evaluasi Elbow Method dan Silhouette Score.",
-                dueDate = today.plusDays(4),
-                dueTime = "23:59",
-                createdDate = today.minusDays(6),
-                category = "Analisis Data",
-                weightLabel = "Bobot: 20% Nilai",
-                priority = TaskPriority.HIGH,
-                status = TaskStatus.IN_PROGRESS,
-                reminderEnabled = true,
-                repoLink = "github.com/org/kmeans-mall-customer",
-                attachmentName = "Mall_Customers.csv",
-                subTasks = listOf(
-                    SubTask("sub-3-1", "Exploratory Data Analysis & Preprocessing", isCompleted = true),
-                    SubTask("sub-3-2", "Tuning jumlah klaster (Elbow Method)", isCompleted = true),
-                    SubTask("sub-3-3", "Visualisasi hasil & analisis insight", isCompleted = false, inProgress = true)
-                )
-            ),
-            TaskItem(
-                id = "task-4",
-                title = "Simulasi Penjadwalan CPU Round Robin",
-                courseCode = "IF2014",
-                courseName = "Sistem Operasi",
-                semesterLabel = "Semester 5",
-                lecturer = "Ir. Agus Santoso, M.T.",
-                description = "Buat simulasi perhitungan Average Waiting Time dan Turnaround Time untuk algoritma Round Robin dengan variasi quantum time 2ms dan 4ms.",
-                dueDate = today.plusDays(6),
-                dueTime = "21:00",
-                createdDate = today.minusDays(3),
-                category = "Praktikum Lab",
-                weightLabel = "Bobot: 15% Nilai",
-                priority = TaskPriority.MEDIUM,
-                status = TaskStatus.NOT_STARTED,
-                reminderEnabled = true,
-                subTasks = listOf(
-                    SubTask("sub-4-1", "Implementasi antrean proses", isCompleted = false),
-                    SubTask("sub-4-2", "Generate Gantt Chart & perbandingan metrik", isCompleted = false)
-                )
-            ),
-            TaskItem(
-                id = "task-5",
-                title = "Analisis Clustering Kasus E-Commerce",
-                courseCode = "IF4032",
-                courseName = "Data Mining",
-                semesterLabel = "Semester 5",
-                lecturer = "Dr. Hendra Wijaya, M.Sc.",
-                description = "Segmentasi perilaku transaksi pengguna e-commerce dengan pendekatan RFM (Recency, Frequency, Monetary) dan presentasi slide.",
-                dueDate = today.plusDays(9),
-                dueTime = "23:59",
-                createdDate = today.minusDays(2),
-                category = "Tugas Kelompok",
-                weightLabel = "Bobot: 20% Nilai",
-                priority = TaskPriority.LOW,
-                status = TaskStatus.NOT_STARTED,
-                reminderEnabled = false
-            ),
-            TaskItem(
-                id = "task-6",
-                title = "Desain ERD Toko Buku Online",
-                courseCode = "IF2011",
-                courseName = "Basis Data",
-                semesterLabel = "Semester 5",
-                lecturer = "Prof. Dr. Rina Kusuma, M.Kom.",
-                description = "Perancangan Entity Relationship Diagram (ERD) lengkap dengan kardinalitas, primary key, foreign key, dan kamus data sistem toko buku online.",
-                dueDate = today.minusDays(3),
-                dueTime = "23:59",
-                createdDate = today.minusDays(12),
-                category = "Tugas Individu",
-                weightLabel = "Bobot: 10% Nilai",
-                priority = TaskPriority.LOW,
-                status = TaskStatus.COMPLETED,
-                reminderEnabled = false,
-                attachmentName = "ERD_TokoBuku_Final.pdf",
-                subTasks = listOf(
-                    SubTask("sub-6-1", "Identifikasi entitas dan relasi", isCompleted = true),
-                    SubTask("sub-6-2", "Validasi relasi many-to-many", isCompleted = true)
-                )
-            ),
-            TaskItem(
-                id = "task-7",
-                title = "Ringkasan Arsitektur Neural Network",
-                courseCode = "IF3170",
-                courseName = "Sistem Cerdas & AI",
-                semesterLabel = "Semester 5",
-                lecturer = "Dr. Sari Wulandari, M.Kom.",
-                description = "Resume perbandingan MLP, CNN, dan Transformer beserta studi kasus klasifikasi citra medis.",
-                dueDate = today.minusDays(5),
-                dueTime = "18:00",
-                createdDate = today.minusDays(14),
-                category = "Review Jurnal",
-                weightLabel = "Bobot: 10% Nilai",
-                priority = TaskPriority.MEDIUM,
-                status = TaskStatus.COMPLETED,
-                reminderEnabled = false
-            ),
-            TaskItem(
-                id = "task-8",
-                title = "Konfigurasi Routing OSPF Cisco Packet Tracer",
-                courseCode = "IF3018",
-                courseName = "Jaringan Komputer",
-                semesterLabel = "Semester 5",
-                lecturer = "Dimas Pratama, S.Kom., M.T.",
-                description = "Membangun topologi 4 router multi-area OSPF serta dokumentasi hasil uji ping dan traceroute antar subnet.",
-                dueDate = today.minusDays(2),
-                dueTime = "20:00",
-                createdDate = today.minusDays(10),
-                category = "Praktikum Lab",
-                weightLabel = "Bobot: 15% Nilai",
-                priority = TaskPriority.MEDIUM,
-                status = TaskStatus.COMPLETED,
-                reminderEnabled = false
-            )
+            subTasks = subs,
+            courseId = obj.optInt("courseId", 1)
         )
     }
 }

@@ -50,7 +50,8 @@ data class TaskItem(
     val reminderEnabled: Boolean = true,
     val repoLink: String = "",
     val attachmentName: String = "",
-    val subTasks: List<SubTask> = emptyList()
+    val subTasks: List<SubTask> = emptyList(),
+    val courseId: Int = 1
 ) {
     val progressPercent: Int
         get() {
@@ -76,7 +77,8 @@ data class UserProfile(
     val university: String = "Universitas Indonesia",
     val nim: String = "2106012345",
     val semester: String = "Semester 5",
-    val isActive: Boolean = true
+    val isActive: Boolean = true,
+    val email: String = "bagus.pratama@ui.ac.id"
 )
 
 data class AppPreferences(
@@ -90,5 +92,6 @@ data class AppPreferences(
 data class CourseOption(
     val code: String,
     val name: String,
-    val lecturer: String
+    val lecturer: String,
+    val id: Int = 1
 )

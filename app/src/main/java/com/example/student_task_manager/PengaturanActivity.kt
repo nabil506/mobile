@@ -85,8 +85,14 @@ class PengaturanActivity : AppCompatActivity() {
                 .setTitle("Hapus Semua Tugas Selesai?")
                 .setMessage("Sebanyak $completedCount arsip tugas yang telah selesai akan dihapus permanen.")
                 .setPositiveButton("Hapus") { _, _ ->
-                    val removed = TaskRepository.clearCompletedTasks()
-                    Toast.makeText(this, "$removed tugas selesai telah dibersihkan", Toast.LENGTH_SHORT).show()
+                    TaskRepository.clearCompletedTasks { ok, removed, err ->
+                        if (isFinishing || isDestroyed) return@clearCompletedTasks
+                        if (ok) {
+                            Toast.makeText(this, "$removed tugas selesai telah dibersihkan", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(this, err ?: "Gagal membersihkan tugas selesai", Toast.LENGTH_LONG).show()
+                        }
+                    }
                 }
                 .setNegativeButton("Batal", null)
                 .show()
@@ -127,6 +133,7 @@ class PengaturanActivity : AppCompatActivity() {
         super.onResume()
         findViewById<BottomNavigationView>(R.id.bottomNavigation).selectedItemId = R.id.nav_pengaturan
         renderSettings()
+        TaskRepository.refreshFromServer()
     }
 
     override fun onDestroy() {
@@ -233,8 +240,14 @@ class PengaturanActivity : AppCompatActivity() {
                         nim = etNim.text.toString().trim().ifEmpty { current.nim },
                         semester = etSemester.text.toString().trim().ifEmpty { current.semester }
                     )
-                )
-                Toast.makeText(this, "Profil berhasil diperbarui", Toast.LENGTH_SHORT).show()
+                ) { ok, err ->
+                    if (isFinishing || isDestroyed) return@updateUserProfile
+                    if (ok) {
+                        Toast.makeText(this, "Profil berhasil diperbarui di database", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(this, err ?: "Gagal memperbarui profil", Toast.LENGTH_LONG).show()
+                    }
+                }
             }
             .setNegativeButton("Batal", null)
             .show()
