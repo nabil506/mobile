@@ -71,7 +71,21 @@ Cek apakah PHP sudah dikenali di terminal (**CMD / PowerShell** di Windows atau 
 ```bash
 php -v
 ```
-> **Catatan Windows (XAMPP):** Jika muncul pesan `'php' is not recognized`, tambahkan `C:\xampp\php` ke *Environment Variables (Path)* Windows, atau panggil langsung `C:\xampp\php\php.exe`.
+
+### Jika Belum Punya PHP di Laptop
+* **Windows (Rekomendasi pakai XAMPP — sudah dapat PHP, MySQL, dan phpMyAdmin sekaligus):**
+  1. Unduh dan pasang **XAMPP** (versi PHP 8.x), atau lewat PowerShell:
+     ```powershell
+     winget install ApacheFriends.Xampp.8.2
+     ```
+  2. Setelah terpasang, PHP ada di `C:\xampp\php\php.exe`. Kamu bisa menambah `C:\xampp\php` ke *Environment Variables (Path)* agar perintah `php` bisa dipanggil dari folder mana saja, atau mengetik `C:\xampp\php\php.exe` langsung.
+* **Linux (Ubuntu / Debian):**
+  ```bash
+  sudo apt update
+  sudo apt install php php-mysql php-mbstring
+  ```
+* **Jika hanya ingin mencoba aplikasi Android-nya tanpa menginstal PHP/MySQL:**
+  Kamu tetap bisa langsung membuka dan menjalankan proyek di Android Studio, karena saat ini aplikasi mobile masih memakai penyimpanan lokal di HP (`SharedPreferences`).
 
 ---
 
@@ -368,7 +382,10 @@ curl.exe -i -H "X-API-Key: task-manager-dev-key" -H "Content-Type: application/j
    * **Windows:** `gradlew.bat test`
    * **Linux:** `./gradlew test`
 
-> **Info Status Aplikasi Android:** Saat ini aplikasi Android berjalan *offline* memakai `SharedPreferences` ([TaskRepository.kt](app/src/main/java/com/example/student_task_manager/data/TaskRepository.kt)). Jika ingin menyambungkannya ke REST API di folder `backend/`, tambahkan Retrofit + Gson + izin `INTERNET` + `usesCleartextTraffic="true"` di AndroidManifest, lalu arahkan `BASE_URL` emulator ke `http://10.0.2.2:8080/`.
+> ### Status Koneksi Aplikasi Mobile ke REST API Saat Ini
+> * **Aplikasi Android (`app/`):** Sudah bisa langsung di-build dan dijalankan, namun saat ini datanya masih tersimpan **lokal/offline di HP** menggunakan `SharedPreferences` ([TaskRepository.kt](app/src/main/java/com/example/student_task_manager/data/TaskRepository.kt)).
+> * **Backend REST API (`backend/`):** Seluruh endpoint yang sesuai dengan fitur aplikasi mobile (`/bootstrap`, `/tasks`, `/tasks/subtasks`, `/courses`, `/profile`, `/preferences`) **sudah siap** dan terhubung ke MySQL.
+> * **Langkah Lanjutan untuk Menyambungkan Keduanya:** Saat ini di sisi Android belum terpasang library jaringan (**Retrofit + Gson**), izin `INTERNET`, maupun `usesCleartextTraffic="true"` di `AndroidManifest.xml`. Untuk membuat perubahan di aplikasi mobile langsung masuk ke MySQL, tambahkan Retrofit di `app/` dan arahkan `BASE_URL` emulator ke `http://10.0.2.2:8080/`.
 
 ---
 
