@@ -12,6 +12,9 @@ class Helper
      */
     public static function kirim($data, $status = 200)
     {
+        header('Access-Control-Allow-Origin: *');
+        header('Access-Control-Allow-Headers: Content-Type, X-API-Key, Accept');
+        header('Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS');
         header('Content-Type: application/json; charset=utf-8');
         http_response_code($status);
         echo json_encode($data, JSON_UNESCAPED_UNICODE);
@@ -43,8 +46,18 @@ class Helper
      */
     public static function cekApiKey()
     {
-        $kunci = $_SERVER['HTTP_X_API_KEY'] ?? '';
-        $apiKey = $_ENV['API_KEY'] ?? '';
+        $kunci = trim($_SERVER['HTTP_X_API_KEY'] ?? '');
+
+        if ($kunci === '' && function_exists('getallheaders')) {
+            foreach (getallheaders() as $namaHeader => $nilaiHeader) {
+                if (strtolower($namaHeader) === 'x-api-key') {
+                    $kunci = trim($nilaiHeader);
+                    break;
+                }
+            }
+        }
+
+        $apiKey = trim($_ENV['API_KEY'] ?? '');
 
         if ($kunci === '' || $apiKey === '' || $kunci !== $apiKey) {
             self::kirim(['pesan' => 'Kunci API tidak valid'], 401);

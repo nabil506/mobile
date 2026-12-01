@@ -89,7 +89,7 @@ object TaskRepository {
                         saveProfile()
                     }
                     payload.preferences?.let {
-                        appPreferences = it.copy(googleCalendarSynced = appPreferences.googleCalendarSynced)
+                        appPreferences = it
                         savePreferences()
                     }
 
@@ -145,9 +145,10 @@ object TaskRepository {
 
     fun addTask(task: TaskItem, onResult: ((Boolean, String?) -> Unit)? = null) {
         val courseId = resolveCourseId(task)
+        val defaultReminder = TaskApiClient.intervalLabelToMinutes(appPreferences.reminderInterval)
         ioExecutor.execute {
             try {
-                val created = TaskApiClient.createTask(task, courseId)
+                val created = TaskApiClient.createTask(task, courseId, defaultReminder)
                 mainHandler.post {
                     tasks.removeAll { it.id == created.id }
                     tasks.add(0, created)
@@ -166,9 +167,10 @@ object TaskRepository {
 
     fun updateTask(updated: TaskItem, onResult: ((Boolean, String?) -> Unit)? = null) {
         val courseId = resolveCourseId(updated)
+        val defaultReminder = TaskApiClient.intervalLabelToMinutes(appPreferences.reminderInterval)
         ioExecutor.execute {
             try {
-                val saved = TaskApiClient.updateTask(updated, courseId)
+                val saved = TaskApiClient.updateTask(updated, courseId, defaultReminder)
                 mainHandler.post {
                     upsertTaskLocal(saved)
                     onResult?.invoke(true, null)
@@ -442,6 +444,10 @@ object TaskRepository {
     private fun taskToJson(task: TaskItem): JSONObject = JSONObject().apply {
         put("id", task.id)
         put("courseId", task.courseId)
+        put("categoryId", task.categoryId)
+        put("weightPercent", task.weightPercent)
+        put("reminderOffsetMinutes", task.reminderOffsetMinutes)
+        put("googleCalendarEventId", task.googleCalendarEventId)
         put("title", task.title)
         put("courseCode", task.courseCode)
         put("courseName", task.courseName)
@@ -505,7 +511,11 @@ object TaskRepository {
             repoLink = obj.optString("repoLink", ""),
             attachmentName = obj.optString("attachmentName", ""),
             subTasks = subs,
-            courseId = obj.optInt("courseId", 1)
+            courseId = obj.optInt("courseId", 1),
+            categoryId = obj.optInt("categoryId", 1),
+            weightPercent = obj.optDouble("weightPercent", 20.0),
+            reminderOffsetMinutes = obj.optInt("reminderOffsetMinutes", 1440),
+            googleCalendarEventId = obj.optString("googleCalendarEventId", "")
         )
     }
 }

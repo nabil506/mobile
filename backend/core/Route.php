@@ -74,15 +74,26 @@ class Route
         $uri = $_SERVER['REQUEST_URI'] ?? '/';
         $parseuri = parse_url($uri, PHP_URL_PATH) ?: '/';
 
-        // Hapus awalan /backend jika server dijalankan dari folder root proyek
+        // Hapus awalan /backend dan /index.php agar tetap cocok dari berbagai cara menjalankan server
         if (strpos($parseuri, '/backend') === 0) {
             $parseuri = substr($parseuri, strlen('/backend'));
         }
-        if ($parseuri === '' || $parseuri === '/index.php') {
+        if (strpos($parseuri, '/index.php') === 0) {
+            $parseuri = substr($parseuri, strlen('/index.php'));
+        }
+        $parseuri = rtrim($parseuri, '/');
+        if ($parseuri === '') {
             $parseuri = '/';
         }
 
-        $requestmethod = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+        $requestmethod = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
+        if ($requestmethod === 'OPTIONS') {
+            header('Access-Control-Allow-Origin: *');
+            header('Access-Control-Allow-Headers: Content-Type, X-API-Key, Accept');
+            header('Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS');
+            http_response_code(204);
+            return;
+        }
         $foundpath = false;
 
         try {

@@ -340,7 +340,9 @@ SELECT
   t.status,
   t.bobot_nilai,
   t.is_reminder_aktif,
+  t.reminder_offset_menit,
   COALESCE(t.reminder_offset_menit, us.interval_pengingat_menit, 1440) AS efektif_reminder_menit,
+  t.google_calendar_event_id,
   t.is_archived,
   t.completed_at,
   COUNT(st.id) AS total_subtugas,
@@ -362,7 +364,7 @@ GROUP BY
   t.category_id, cat.nama, t.judul, t.deskripsi, t.tanggal_rilis,
   t.deadline_at, t.prioritas, t.status, t.bobot_nilai,
   t.is_reminder_aktif, t.reminder_offset_menit, us.interval_pengingat_menit,
-  t.is_archived, t.completed_at;
+  t.google_calendar_event_id, t.is_archived, t.completed_at;
 
 -- View Ringkasan Beranda per User & Semester
 CREATE OR REPLACE VIEW v_dashboard_summary AS
@@ -399,12 +401,50 @@ BEGIN
   INSERT INTO user_settings (user_id) VALUES (NEW.id);
 END //
 
+-- Otomatis isi tanggal_rilis, category_id, bobot_nilai, reminder_offset_menit saat tugas baru dimasukkan
+DROP TRIGGER IF EXISTS trg_before_task_insert //
+CREATE TRIGGER trg_before_task_insert
+BEFORE INSERT ON tasks
+FOR EACH ROW
+BEGIN
+  IF NEW.tanggal_rilis IS NULL OR NEW.tanggal_rilis = '0000-00-00' THEN
+    SET NEW.tanggal_rilis = CURDATE();
+  END IF;
+  IF NEW.category_id IS NULL THEN
+    SET NEW.category_id = 1;
+  END IF;
+  IF NEW.bobot_nilai IS NULL THEN
+    SET NEW.bobot_nilai = 20.00;
+  END IF;
+  IF NEW.reminder_offset_menit IS NULL THEN
+    SET NEW.reminder_offset_menit = 1440;
+  END IF;
+  IF NEW.deskripsi IS NULL THEN
+    SET NEW.deskripsi = '';
+  END IF;
+  IF NEW.status = 'selesai' AND NEW.completed_at IS NULL THEN
+    SET NEW.completed_at = NOW();
+  END IF;
+END //
+
 -- Otomatis isi/hapus completed_at saat status tugas berubah
 DROP TRIGGER IF EXISTS trg_before_task_update //
 CREATE TRIGGER trg_before_task_update
 BEFORE UPDATE ON tasks
 FOR EACH ROW
 BEGIN
+  IF NEW.tanggal_rilis IS NULL OR NEW.tanggal_rilis = '0000-00-00' THEN
+    SET NEW.tanggal_rilis = COALESCE(NULLIF(OLD.tanggal_rilis, '0000-00-00'), DATE(OLD.created_at), CURDATE());
+  END IF;
+  IF NEW.category_id IS NULL THEN
+    SET NEW.category_id = COALESCE(OLD.category_id, 1);
+  END IF;
+  IF NEW.bobot_nilai IS NULL THEN
+    SET NEW.bobot_nilai = COALESCE(OLD.bobot_nilai, 20.00);
+  END IF;
+  IF NEW.reminder_offset_menit IS NULL THEN
+    SET NEW.reminder_offset_menit = COALESCE(OLD.reminder_offset_menit, 1440);
+  END IF;
   IF NEW.status = 'selesai' AND OLD.status <> 'selesai' AND NEW.completed_at IS NULL THEN
     SET NEW.completed_at = NOW();
   ELSEIF NEW.status <> 'selesai' AND OLD.status = 'selesai' THEN

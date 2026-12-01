@@ -5,6 +5,8 @@
  * Semua route selain '/' dan '/health' mewajibkan header X-API-Key.
  */
 
+date_default_timezone_set('Asia/Jakarta');
+
 require_once __DIR__ . '/../config/Helper.php';
 require_once __DIR__ . '/../config/Database.php';
 require_once __DIR__ . '/../core/Route.php';

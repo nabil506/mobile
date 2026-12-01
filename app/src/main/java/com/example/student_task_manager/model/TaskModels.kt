@@ -51,7 +51,11 @@ data class TaskItem(
     val repoLink: String = "",
     val attachmentName: String = "",
     val subTasks: List<SubTask> = emptyList(),
-    val courseId: Int = 1
+    val courseId: Int = 1,
+    val categoryId: Int = 1,
+    val weightPercent: Double = 20.0,
+    val reminderOffsetMinutes: Int = 1440,
+    val googleCalendarEventId: String = ""
 ) {
     val progressPercent: Int
         get() {

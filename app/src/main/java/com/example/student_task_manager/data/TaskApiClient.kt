@@ -71,15 +71,23 @@ object TaskApiClient {
         return parseTask(JSONObject(raw))
     }
 
-    fun createTask(task: TaskItem, courseId: Int): TaskItem {
+    fun createTask(task: TaskItem, courseId: Int, defaultReminderMinutes: Int = 1440): TaskItem {
+        val reminderMinutes = if (task.reminderOffsetMinutes > 0) task.reminderOffsetMinutes else defaultReminderMinutes
         val body = JSONObject().apply {
             put("judul", task.title)
             put("course_id", courseId)
+            put("category_id", if (task.categoryId > 0) task.categoryId else 1)
             put("deskripsi", task.description)
+            put("tanggal_rilis", task.createdDate.toString())
             put("deadline_at", formatDeadline(task.dueDate, task.dueTime))
             put("prioritas", priorityToApi(task.priority))
             put("status", statusToApi(task.status))
+            put("bobot_nilai", if (task.weightPercent >= 0.0) task.weightPercent else 20.0)
             put("is_reminder_aktif", if (task.reminderEnabled) 1 else 0)
+            put("reminder_offset_menit", reminderMinutes)
+            if (task.googleCalendarEventId.isNotBlank()) {
+                put("google_calendar_event_id", task.googleCalendarEventId)
+            }
             if (task.subTasks.isNotEmpty()) {
                 val subs = JSONArray()
                 task.subTasks.forEach { subs.put(it.title) }
@@ -90,15 +98,23 @@ object TaskApiClient {
         return parseTask(JSONObject(raw))
     }
 
-    fun updateTask(task: TaskItem, courseId: Int): TaskItem {
+    fun updateTask(task: TaskItem, courseId: Int, defaultReminderMinutes: Int = 1440): TaskItem {
+        val reminderMinutes = if (task.reminderOffsetMinutes > 0) task.reminderOffsetMinutes else defaultReminderMinutes
         val body = JSONObject().apply {
             put("judul", task.title)
             put("course_id", courseId)
+            put("category_id", if (task.categoryId > 0) task.categoryId else 1)
             put("deskripsi", task.description)
+            put("tanggal_rilis", task.createdDate.toString())
             put("deadline_at", formatDeadline(task.dueDate, task.dueTime))
             put("prioritas", priorityToApi(task.priority))
             put("status", statusToApi(task.status))
+            put("bobot_nilai", if (task.weightPercent >= 0.0) task.weightPercent else 20.0)
             put("is_reminder_aktif", if (task.reminderEnabled) 1 else 0)
+            put("reminder_offset_menit", reminderMinutes)
+            if (task.googleCalendarEventId.isNotBlank()) {
+                put("google_calendar_event_id", task.googleCalendarEventId)
+            }
         }
         val raw = request("PUT", "/tasks?id=${task.id}", body.toString())
         return parseTask(JSONObject(raw))
@@ -159,6 +175,7 @@ object TaskApiClient {
             put("notif_ringkasan_harian_aktif", if (prefs.dailySummary) 1 else 0)
             put("interval_pengingat_menit", intervalLabelToMinutes(prefs.reminderInterval))
             put("tema", themeToApi(prefs.themeMode))
+            put("google_calendar_synced", if (prefs.googleCalendarSynced) 1 else 0)
         }
         val raw = request("PUT", "/preferences", body.toString())
         return parsePreferences(JSONObject(raw), prefs.googleCalendarSynced)
@@ -224,7 +241,11 @@ object TaskApiClient {
 
         val releaseRaw = obj.optStringOrEmpty("tanggal_rilis")
         val createdDate = runCatching {
-            if (releaseRaw.length >= 10) LocalDate.parse(releaseRaw.substring(0, 10)) else LocalDate.now()
+            if (releaseRaw.length >= 10 && !releaseRaw.startsWith("0000-00-00")) {
+                LocalDate.parse(releaseRaw.substring(0, 10))
+            } else {
+                LocalDate.now()
+            }
         }.getOrDefault(LocalDate.now())
 
         val nomorSemester = obj.optInt("nomor_semester", 0)
@@ -234,8 +255,8 @@ object TaskApiClient {
             obj.optStringOrEmpty("nama_semester").ifBlank { "Semester 5" }
         }
 
-        val bobotRaw = obj.optStringOrEmpty("bobot_nilai").toDoubleOrNull()
-        val weightLabel = if (bobotRaw != null && bobotRaw > 0.0) {
+        val bobotRaw = obj.optStringOrEmpty("bobot_nilai").toDoubleOrNull() ?: 20.0
+        val weightLabel = if (bobotRaw > 0.0) {
             val formatted = if (bobotRaw % 1.0 == 0.0) bobotRaw.toInt().toString() else bobotRaw.toString()
             "Bobot: $formatted% Nilai"
         } else {
@@ -287,7 +308,7 @@ object TaskApiClient {
             dueDate = dueDate,
             dueTime = dueTime,
             createdDate = createdDate,
-            category = obj.optStringOrEmpty("nama_kategori").ifBlank { "Tugas Kuliah" },
+            category = obj.optStringOrEmpty("nama_kategori").ifBlank { "Praktikum & Proyek" },
             weightLabel = weightLabel,
             priority = priorityFromApi(obj.optStringOrEmpty("prioritas")),
             status = statusFromApi(obj.optStringOrEmpty("status")),
@@ -295,7 +316,13 @@ object TaskApiClient {
             repoLink = repoLink,
             attachmentName = attachmentName,
             subTasks = subTasks,
-            courseId = obj.optInt("course_id", 1)
+            courseId = obj.optInt("course_id", 1),
+            categoryId = obj.optInt("category_id", 1).let { if (it > 0) it else 1 },
+            weightPercent = bobotRaw,
+            reminderOffsetMinutes = obj.optInt("reminder_offset_menit", 0).let {
+                if (it > 0) it else obj.optInt("efektif_reminder_menit", 1440)
+            },
+            googleCalendarEventId = obj.optStringOrEmpty("google_calendar_event_id")
         )
     }
 
@@ -314,12 +341,17 @@ object TaskApiClient {
 
     private fun parsePreferences(obj: JSONObject, googleCalendarSynced: Boolean = true): AppPreferences {
         val minutes = obj.optInt("interval_pengingat_menit", 1440)
+        val synced = if (obj.has("google_calendar_synced") && !obj.isNull("google_calendar_synced")) {
+            obj.optInt("google_calendar_synced", if (googleCalendarSynced) 1 else 0) == 1
+        } else {
+            googleCalendarSynced
+        }
         return AppPreferences(
             deadlineReminder = obj.optInt("notif_deadline_aktif", 1) == 1,
             dailySummary = obj.optInt("notif_ringkasan_harian_aktif", 1) == 1,
             reminderInterval = minutesToIntervalLabel(minutes),
             themeMode = themeFromApi(obj.optStringOrEmpty("tema")),
-            googleCalendarSynced = googleCalendarSynced
+            googleCalendarSynced = synced
         )
     }
 
@@ -364,7 +396,7 @@ object TaskApiClient {
         else -> AppThemeMode.LIGHT
     }
 
-    private fun intervalLabelToMinutes(label: String): Int = when {
+    fun intervalLabelToMinutes(label: String): Int = when {
         label.contains("3 Jam", ignoreCase = true) -> 180
         label.contains("2 Hari", ignoreCase = true) -> 2880
         label.contains("3 Hari", ignoreCase = true) -> 4320

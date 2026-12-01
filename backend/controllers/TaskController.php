@@ -92,6 +92,10 @@ class TaskController
         $data['user_id'] = $this->userId;
         $data['semester_id'] = $semesterId;
 
+        if (($data['status'] ?? '') === 'selesai' && empty($data['completed_at'])) {
+            $data['completed_at'] = date('Y-m-d H:i:s');
+        }
+
         $kolom = implode(', ', array_keys($data));
         $tandaTanya = implode(', ', array_fill(0, count($data), '?'));
 
@@ -100,6 +104,13 @@ class TaskController
         $stmt->execute(array_values($data));
 
         $idBaru = (int) $this->pdo->lastInsertId();
+
+        // Pastikan google_calendar_event_id tidak NULL/kosong
+        if (empty($data['google_calendar_event_id'])) {
+            $eventId = "gcal-task-$idBaru";
+            $stmt = $this->pdo->prepare("UPDATE tasks SET google_calendar_event_id = ? WHERE id = ?");
+            $stmt->execute([$eventId, $idBaru]);
+        }
 
         // Simpan daftar subtugas awal bila dikirim pada JSON
         if (!empty($body['subtasks']) && is_array($body['subtasks'])) {
@@ -125,10 +136,10 @@ class TaskController
     public function updateTask()
     {
         $id = $this->ambilId('id');
-        $this->cariTugas($id);
+        $lama = $this->cariTugas($id);
 
         $body = Helper::bacaBody();
-        $data = $this->validasi($body, true);
+        $data = $this->validasi($body, true, $lama);
         $this->simpanUpdate($id, $data);
 
         Helper::kirim($this->cariTugas($id, true));
@@ -394,19 +405,48 @@ class TaskController
      */
     private function rapikanAngka($row)
     {
-        $kolomInt = ['id', 'user_id', 'semester_id', 'course_id', 'is_reminder_aktif', 'total_subtugas', 'subtugas_selesai', 'persen_progres', 'sisa_hari'];
+        $kolomInt = [
+            'id', 'user_id', 'semester_id', 'course_id', 'category_id',
+            'is_reminder_aktif', 'reminder_offset_menit', 'efektif_reminder_menit',
+            'is_archived', 'total_subtugas', 'subtugas_selesai', 'persen_progres', 'sisa_hari',
+        ];
         foreach ($kolomInt as $k) {
-            if (isset($row[$k])) {
+            if (isset($row[$k]) && $row[$k] !== null) {
                 $row[$k] = (int) $row[$k];
             }
+        }
+        if (isset($row['bobot_nilai']) && $row['bobot_nilai'] !== null) {
+            $row['bobot_nilai'] = (float) $row['bobot_nilai'];
         }
         return $row;
     }
 
     /**
+     * Mengambil category_id default yang valid dari tabel task_categories.
+     */
+    private function ambilDefaultCategoryId()
+    {
+        $stmt = $this->pdo->prepare("SELECT id FROM task_categories ORDER BY id ASC LIMIT 1");
+        $stmt->execute();
+        $id = (int) $stmt->fetchColumn();
+        return $id > 0 ? $id : 1;
+    }
+
+    /**
+     * Mengambil interval pengingat default user dari tabel user_settings.
+     */
+    private function ambilDefaultReminderMenit()
+    {
+        $stmt = $this->pdo->prepare("SELECT interval_pengingat_menit FROM user_settings WHERE user_id = ? LIMIT 1");
+        $stmt->execute([$this->userId]);
+        $menit = (int) $stmt->fetchColumn();
+        return $menit > 0 ? $menit : 1440;
+    }
+
+    /**
      * Memvalidasi input JSON dari body request untuk operasi POST, PUT, dan PATCH.
      */
-    private function validasi($in, $wajibLengkap)
+    private function validasi($in, $wajibLengkap, $lama = null)
     {
         $data = [];
 
@@ -435,7 +475,28 @@ class TaskController
         if (isset($in['deskripsi'])) {
             $data['deskripsi'] = trim($in['deskripsi']);
         } elseif ($wajibLengkap) {
-            $data['deskripsi'] = '';
+            $data['deskripsi'] = trim($lama['deskripsi'] ?? '');
+        }
+
+        // Validasi tanggal_rilis (tidak boleh 0000-00-00 atau kosong)
+        if (isset($in['tanggal_rilis']) && trim((string) $in['tanggal_rilis']) !== '') {
+            $teksRilis = trim((string) $in['tanggal_rilis']);
+            if ($teksRilis === '0000-00-00' || strpos($teksRilis, '0000-00-00') === 0) {
+                $data['tanggal_rilis'] = date('Y-m-d');
+            } else {
+                $waktuRilis = strtotime($teksRilis);
+                if ($waktuRilis === false) {
+                    Helper::kirim(['pesan' => 'Format tanggal_rilis tidak valid (contoh: 2026-12-01)'], 400);
+                }
+                $data['tanggal_rilis'] = date('Y-m-d', $waktuRilis);
+            }
+        } elseif ($wajibLengkap) {
+            $rilisLama = trim((string) ($lama['tanggal_rilis'] ?? ''));
+            if ($rilisLama !== '' && $rilisLama !== '0000-00-00') {
+                $data['tanggal_rilis'] = substr($rilisLama, 0, 10);
+            } else {
+                $data['tanggal_rilis'] = date('Y-m-d');
+            }
         }
 
         if ($wajibLengkap || isset($in['deadline_at'])) {
@@ -457,7 +518,7 @@ class TaskController
             }
             $data['prioritas'] = $prioritas;
         } elseif ($wajibLengkap) {
-            $data['prioritas'] = 'sedang';
+            $data['prioritas'] = $lama['prioritas'] ?? 'sedang';
         }
 
         if (isset($in['status'])) {
@@ -467,16 +528,27 @@ class TaskController
             }
             $data['status'] = $status;
         } elseif ($wajibLengkap) {
-            $data['status'] = 'belum_dimulai';
+            $data['status'] = $lama['status'] ?? 'belum_dimulai';
         }
 
         if (isset($in['is_reminder_aktif'])) {
             $data['is_reminder_aktif'] = $in['is_reminder_aktif'] ? 1 : 0;
         } elseif ($wajibLengkap) {
-            $data['is_reminder_aktif'] = 1;
+            $data['is_reminder_aktif'] = isset($lama['is_reminder_aktif']) ? (int) $lama['is_reminder_aktif'] : 1;
         }
 
-        if (isset($in['category_id']) && $in['category_id'] !== '') {
+        if (isset($in['reminder_offset_menit']) && $in['reminder_offset_menit'] !== '' && $in['reminder_offset_menit'] !== null) {
+            $offsetMenit = (int) $in['reminder_offset_menit'];
+            if ($offsetMenit <= 0) {
+                Helper::kirim(['pesan' => 'reminder_offset_menit harus berupa angka positif'], 400);
+            }
+            $data['reminder_offset_menit'] = $offsetMenit;
+        } elseif ($wajibLengkap) {
+            $offsetLama = (int) ($lama['reminder_offset_menit'] ?? 0);
+            $data['reminder_offset_menit'] = $offsetLama > 0 ? $offsetLama : $this->ambilDefaultReminderMenit();
+        }
+
+        if (isset($in['category_id']) && $in['category_id'] !== '' && $in['category_id'] !== null) {
             $categoryId = (int) $in['category_id'];
             if ($categoryId <= 0) {
                 Helper::kirim(['pesan' => 'category_id tidak valid'], 400);
@@ -488,10 +560,38 @@ class TaskController
                 Helper::kirim(['pesan' => 'Kategori tidak ditemukan'], 400);
             }
             $data['category_id'] = $categoryId;
+        } elseif (isset($in['nama_kategori']) && trim((string) $in['nama_kategori']) !== '') {
+            $stmt = $this->pdo->prepare("SELECT id FROM task_categories WHERE LOWER(nama) = LOWER(?) LIMIT 1");
+            $stmt->execute([trim((string) $in['nama_kategori'])]);
+            $catId = (int) $stmt->fetchColumn();
+            $data['category_id'] = $catId > 0 ? $catId : $this->ambilDefaultCategoryId();
+        } elseif ($wajibLengkap) {
+            $catLama = (int) ($lama['category_id'] ?? 0);
+            $data['category_id'] = $catLama > 0 ? $catLama : $this->ambilDefaultCategoryId();
         }
 
-        if (isset($in['bobot_nilai']) && $in['bobot_nilai'] !== '') {
-            $data['bobot_nilai'] = (float) $in['bobot_nilai'];
+        if (isset($in['bobot_nilai']) && $in['bobot_nilai'] !== '' && $in['bobot_nilai'] !== null) {
+            $bobot = (float) $in['bobot_nilai'];
+            if ($bobot < 0 || $bobot > 100) {
+                Helper::kirim(['pesan' => 'bobot_nilai harus di antara 0 sampai 100'], 400);
+            }
+            $data['bobot_nilai'] = round($bobot, 2);
+        } elseif ($wajibLengkap) {
+            $bobotLama = $lama['bobot_nilai'] ?? null;
+            $data['bobot_nilai'] = ($bobotLama !== null && $bobotLama !== '') ? (float) $bobotLama : 20.00;
+        }
+
+        if (isset($in['google_calendar_event_id']) && trim((string) $in['google_calendar_event_id']) !== '') {
+            $data['google_calendar_event_id'] = trim((string) $in['google_calendar_event_id']);
+        } elseif ($wajibLengkap && $lama !== null) {
+            $gcalLama = trim((string) ($lama['google_calendar_event_id'] ?? ''));
+            $data['google_calendar_event_id'] = $gcalLama !== '' ? $gcalLama : ('gcal-task-' . (int) $lama['id']);
+        }
+
+        if (isset($in['is_archived'])) {
+            $data['is_archived'] = $in['is_archived'] ? 1 : 0;
+        } elseif ($wajibLengkap) {
+            $data['is_archived'] = isset($lama['is_archived']) ? (int) $lama['is_archived'] : 0;
         }
 
         return $data;

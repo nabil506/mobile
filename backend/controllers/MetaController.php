@@ -202,6 +202,16 @@ class MetaController
         $stmt = $this->pdo->prepare($query);
         $stmt->execute([$notifDeadline, $notifHarian, $waktuHarian, $interval, $tema, $this->userId]);
 
+        if (isset($in['google_calendar_synced'])) {
+            $synced = $in['google_calendar_synced'] ? 1 : 0;
+            $stmt = $this->pdo->prepare(
+                "INSERT INTO user_integrations (user_id, provider, is_terhubung, akun_email, terakhir_sinkron_at)
+                 VALUES (?, 'google_calendar', ?, (SELECT email FROM users WHERE id = ? LIMIT 1), NOW())
+                 ON DUPLICATE KEY UPDATE is_terhubung = VALUES(is_terhubung), terakhir_sinkron_at = NOW()"
+            );
+            $stmt->execute([$this->userId, $synced, $this->userId]);
+        }
+
         Helper::kirim($this->ambilPreferences());
     }
 
@@ -239,8 +249,13 @@ class MetaController
      */
     private function ambilPreferences()
     {
-        $query = "SELECT user_id, notif_deadline_aktif, notif_ringkasan_harian_aktif, waktu_ringkasan_harian, interval_pengingat_menit, tema
-                  FROM user_settings WHERE user_id = ? LIMIT 1";
+        $query = "SELECT us.user_id, us.notif_deadline_aktif, us.notif_ringkasan_harian_aktif,
+                         us.waktu_ringkasan_harian, us.interval_pengingat_menit, us.tema,
+                         COALESCE(ui.is_terhubung, 1) AS google_calendar_synced
+                  FROM user_settings us
+                  LEFT JOIN user_integrations ui
+                    ON ui.user_id = us.user_id AND ui.provider = 'google_calendar'
+                  WHERE us.user_id = ? LIMIT 1";
         $stmt = $this->pdo->prepare($query);
         $stmt->execute([$this->userId]);
         $settings = $stmt->fetch();
@@ -248,6 +263,11 @@ class MetaController
         if (!$settings) {
             Helper::kirim(['pesan' => 'Pengaturan tidak ditemukan'], 404);
         }
+        $settings['user_id'] = (int) $settings['user_id'];
+        $settings['notif_deadline_aktif'] = (int) $settings['notif_deadline_aktif'];
+        $settings['notif_ringkasan_harian_aktif'] = (int) $settings['notif_ringkasan_harian_aktif'];
+        $settings['interval_pengingat_menit'] = (int) $settings['interval_pengingat_menit'];
+        $settings['google_calendar_synced'] = (int) $settings['google_calendar_synced'];
         return $settings;
     }
 }
