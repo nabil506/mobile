@@ -17,6 +17,7 @@ USE student_task_manager;
 -- =============================================================================
 CREATE TABLE IF NOT EXISTS users (
   id                BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  username          VARCHAR(50) NOT NULL,
   nim               VARCHAR(30) NOT NULL,
   nama_lengkap      VARCHAR(150) NOT NULL,
   email             VARCHAR(150) NOT NULL,
@@ -26,10 +27,13 @@ CREATE TABLE IF NOT EXISTS users (
   semester_saat_ini TINYINT UNSIGNED NOT NULL DEFAULT 1,
   status_akademik   ENUM('aktif', 'cuti', 'lulus', 'nonaktif') NOT NULL DEFAULT 'aktif',
   avatar_url        VARCHAR(500) NULL,
+  api_token         VARCHAR(64) NULL,
   created_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_users_username (username),
   UNIQUE KEY uq_users_nim (nim),
-  UNIQUE KEY uq_users_email (email)
+  UNIQUE KEY uq_users_email (email),
+  UNIQUE KEY uq_users_api_token (api_token)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- =============================================================================
@@ -428,11 +432,11 @@ DELIMITER ;
 -- =============================================================================
 
 INSERT IGNORE INTO users (
-  id, nim, nama_lengkap, email, password_hash,
+  id, username, nim, nama_lengkap, email, password_hash,
   program_studi, universitas, semester_saat_ini, status_akademik
 ) VALUES (
-  1, '2106012345', 'Bagus Pratama', 'bagus.pratama@ui.ac.id',
-  '$2y$10$examplehashedpasswordplaceholder1234567890',
+  1, 'admin', '2106012345', 'Bagus Pratama', 'bagus.pratama@ui.ac.id',
+  '$2y$12$uTbY2UlKnNQMtVJ1XIER0uOlQZG3G41Uh1F03do5NUDb66LXjrWhm',
   'Teknik Informatika', 'Universitas Indonesia', 5, 'aktif'
 );
 

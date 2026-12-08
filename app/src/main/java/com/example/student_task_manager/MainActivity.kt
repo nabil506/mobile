@@ -13,7 +13,12 @@ class MainActivity : AppCompatActivity() {
         NavigationHelper.applySavedTheme(TaskRepository.getAppPreferences().themeMode)
         super.onCreate(savedInstanceState)
 
-        val intent = Intent(this, BerandaActivity::class.java).apply {
+        val target = if (TaskRepository.isLoggedIn()) {
+            BerandaActivity::class.java
+        } else {
+            LoginActivity::class.java
+        }
+        val intent = Intent(this, target).apply {
             addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
         }
         startActivity(intent)

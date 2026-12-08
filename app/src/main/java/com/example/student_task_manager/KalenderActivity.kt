@@ -84,6 +84,7 @@ class KalenderActivity : AppCompatActivity() {
         super.onResume()
         findViewById<BottomNavigationView>(R.id.bottomNavigation).selectedItemId = R.id.nav_kalender
         renderCalendarScreen()
+        TaskRepository.syncFromServer()
     }
 
     override fun onDestroy() {

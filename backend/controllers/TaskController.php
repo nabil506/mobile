@@ -19,6 +19,7 @@ class TaskController
     public function __construct()
     {
         $this->pdo = Database::getConnection();
+        $this->userId = Helper::resolveUserId($this->pdo, false);
     }
 
     /**
@@ -39,14 +40,14 @@ class TaskController
      */
     public function ambilSemuaTugas($filter)
     {
-        $where = '1=1';
-        $params = [];
+        $where = 'user_id = ?';
+        $params = [$this->userId];
 
         $q = trim($filter['q'] ?? '');
         if ($q !== '') {
             $where .= ' AND (judul LIKE ? OR deskripsi LIKE ? OR nama_mk LIKE ? OR kode_mk LIKE ?)';
             $kata = "%$q%";
-            $params = [$kata, $kata, $kata, $kata];
+            $params = array_merge($params, [$kata, $kata, $kata, $kata]);
         }
 
         if (!empty($filter['status'])) {
@@ -83,14 +84,26 @@ class TaskController
         $body = Helper::bacaBody();
         $data = $this->validasi($body, true);
 
-        // Ambil semester aktif user
+        // Ambil semester aktif user (atau buat otomatis jika belum ada)
         $query = "SELECT id FROM semesters WHERE user_id = ? ORDER BY is_aktif DESC, id DESC LIMIT 1";
         $stmt = $this->pdo->prepare($query);
         $stmt->execute([$this->userId]);
         $semesterId = (int) $stmt->fetchColumn();
 
+        if ($semesterId <= 0) {
+            $stmtSem = $this->pdo->prepare(
+                "INSERT INTO semesters (user_id, nama, nomor_semester, jenis, tahun_ajaran, tanggal_mulai, tanggal_selesai, is_aktif)
+                 VALUES (?, 'Semester Ganjil 2025/2026', 1, 'ganjil', '2025/2026', CURDATE(), DATE_ADD(CURDATE(), INTERVAL 150 DAY), 1)"
+            );
+            $stmtSem->execute([$this->userId]);
+            $semesterId = (int) $this->pdo->lastInsertId();
+        }
+
         $data['user_id'] = $this->userId;
         $data['semester_id'] = $semesterId;
+        if (empty($data['tanggal_rilis'])) {
+            $data['tanggal_rilis'] = date('Y-m-d');
+        }
 
         $kolom = implode(', ', array_keys($data));
         $tandaTanya = implode(', ', array_fill(0, count($data), '?'));
@@ -183,9 +196,9 @@ class TaskController
     {
         $id = $this->ambilId('id');
 
-        $query = "DELETE FROM tasks WHERE id = ?";
+        $query = "DELETE FROM tasks WHERE id = ? AND user_id = ?";
         $stmt = $this->pdo->prepare($query);
-        $stmt->execute([$id]);
+        $stmt->execute([$id, $this->userId]);
 
         if ($stmt->rowCount() === 0) {
             Helper::kirim(['pesan' => 'Tugas tidak ditemukan'], 404);
@@ -349,9 +362,9 @@ class TaskController
      */
     private function cariTugas($id, $denganDetail = false)
     {
-        $query = "SELECT * FROM v_task_details WHERE id = ?";
+        $query = "SELECT * FROM v_task_details WHERE id = ? AND user_id = ?";
         $stmt = $this->pdo->prepare($query);
-        $stmt->execute([$id]);
+        $stmt->execute([$id, $this->userId]);
         $row = $stmt->fetch();
 
         if (!$row) {
@@ -423,9 +436,9 @@ class TaskController
             if ($courseId <= 0) {
                 Helper::kirim(['pesan' => 'course_id wajib diisi'], 400);
             }
-            $query = "SELECT id FROM courses WHERE id = ? LIMIT 1";
+            $query = "SELECT id FROM courses WHERE id = ? AND user_id = ? LIMIT 1";
             $stmt = $this->pdo->prepare($query);
-            $stmt->execute([$courseId]);
+            $stmt->execute([$courseId, $this->userId]);
             if (!$stmt->fetchColumn()) {
                 Helper::kirim(['pesan' => 'Mata kuliah tidak ditemukan'], 400);
             }

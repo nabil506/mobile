@@ -6,6 +6,7 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -57,7 +58,17 @@ class DaftarTugasActivity : AppCompatActivity() {
         val content = binding.contentDaftarTugas
         adapter = TaskListAdapter(
             onTaskClick = { task -> NavigationHelper.openDetailTugas(this, task.id) },
-            onToggleComplete = { task -> TaskRepository.toggleTaskCompleted(task.id) }
+            onToggleComplete = { task ->
+                TaskRepository.toggleTaskCompleted(task.id) { result ->
+                    result.onFailure { err ->
+                        Toast.makeText(
+                            this,
+                            err.message ?: "Gagal memperbarui status tugas",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
         )
         content.recyclerTasks.layoutManager = LinearLayoutManager(this)
         content.recyclerTasks.adapter = adapter
@@ -141,6 +152,7 @@ class DaftarTugasActivity : AppCompatActivity() {
         super.onResume()
         findViewById<BottomNavigationView>(R.id.bottomNavigation).selectedItemId = R.id.nav_tugas
         renderTasks()
+        TaskRepository.syncFromServer()
     }
 
     override fun onDestroy() {

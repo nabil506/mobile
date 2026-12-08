@@ -13,6 +13,7 @@ import com.example.student_task_manager.BerandaActivity
 import com.example.student_task_manager.DaftarTugasActivity
 import com.example.student_task_manager.DetailTugasActivity
 import com.example.student_task_manager.KalenderActivity
+import com.example.student_task_manager.LoginActivity
 import com.example.student_task_manager.PengaturanActivity
 import com.example.student_task_manager.R
 import com.example.student_task_manager.TambahTugasActivity
@@ -80,6 +81,20 @@ object NavigationHelper {
         }
         activity.startActivity(intent)
         disableTransition(activity)
+    }
+
+    fun openBerandaFresh(activity: Activity) {
+        val intent = Intent(activity, BerandaActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        }
+        activity.startActivity(intent)
+    }
+
+    fun openLoginFresh(activity: Activity) {
+        val intent = Intent(activity, LoginActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        }
+        activity.startActivity(intent)
     }
 
     fun openDaftarTugas(activity: Activity, statusFilter: TaskStatus? = null) {

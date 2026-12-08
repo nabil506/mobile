@@ -8,6 +8,7 @@ import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.view.View
+import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -79,6 +80,7 @@ class BerandaActivity : AppCompatActivity() {
         super.onResume()
         findViewById<BottomNavigationView>(R.id.bottomNavigation).selectedItemId = R.id.nav_beranda
         renderDashboard()
+        TaskRepository.syncFromServer()
     }
 
     override fun onDestroy() {
@@ -231,7 +233,15 @@ class BerandaActivity : AppCompatActivity() {
             }
 
             itemBinding.btnCheckToggle.setOnClickListener {
-                TaskRepository.toggleTaskCompleted(task.id)
+                TaskRepository.toggleTaskCompleted(task.id) { result ->
+                    result.onFailure { err ->
+                        Toast.makeText(
+                            this,
+                            err.message ?: "Gagal memperbarui status tugas",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
             }
             itemBinding.root.setOnClickListener {
                 NavigationHelper.openDetailTugas(this, task.id)

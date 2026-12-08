@@ -10,8 +10,23 @@ import com.example.student_task_manager.model.TaskItem
 import com.example.student_task_manager.model.TaskPriority
 import com.example.student_task_manager.model.TaskStatus
 import com.example.student_task_manager.model.UserProfile
+import com.example.student_task_manager.network.AddSubTaskRequest
+import com.example.student_task_manager.network.ApiClient
+import com.example.student_task_manager.network.BootstrapResponse
+import com.example.student_task_manager.network.LoginRequest
+import com.example.student_task_manager.network.RegisterRequest
+import com.example.student_task_manager.network.toCreateRequest
+import com.example.student_task_manager.network.toDomain
+import com.example.student_task_manager.network.toUpdateRequest
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import retrofit2.Response
+import java.io.IOException
 import java.time.LocalDate
 import java.util.UUID
 
@@ -21,28 +36,193 @@ object TaskRepository {
     private const val KEY_TASKS = "tasks_json"
     private const val KEY_PROFILE = "profile_json"
     private const val KEY_PREFS = "app_prefs_json"
+    private const val KEY_COURSES = "courses_json"
+    private const val KEY_AUTH_TOKEN = "auth_token"
+    private const val KEY_IS_LOGGED_IN = "is_logged_in"
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var prefs: SharedPreferences? = null
     private val tasks = mutableListOf<TaskItem>()
+    private val courses = mutableListOf<CourseOption>().apply {
+        addAll(defaultCourses())
+    }
     private var userProfile = UserProfile()
     private var appPreferences = AppPreferences()
+    private var dailySummaryTime: String = "07:00:00"
+    private var authToken: String? = null
+    private var loggedIn: Boolean = false
     private val listeners = mutableSetOf<() -> Unit>()
     private var initialized = false
 
-    val courseOptions: List<CourseOption> = listOf(
-        CourseOption("IF3024", "Pemrograman Android", "Dr. Ir. Budi Raharjo, M.T."),
-        CourseOption("IF2011", "Basis Data", "Prof. Dr. Rina Kusuma, M.Kom."),
-        CourseOption("IF4032", "Data Mining", "Dr. Hendra Wijaya, M.Sc."),
-        CourseOption("IF2014", "Sistem Operasi", "Ir. Agus Santoso, M.T."),
-        CourseOption("IF3170", "Sistem Cerdas & AI", "Dr. Sari Wulandari, M.Kom."),
-        CourseOption("IF3018", "Jaringan Komputer", "Dimas Pratama, S.Kom., M.T.")
+    val courseOptions: List<CourseOption>
+        get() = courses.toList()
+
+    private fun defaultCourses(): List<CourseOption> = listOf(
+        CourseOption("IF3024", "Pemrograman Android", "Dr. Ir. Budi Raharjo, M.T.", id = 1),
+        CourseOption("IF2011", "Basis Data", "Prof. Dr. Rina Kusuma, M.Kom.", id = 2),
+        CourseOption("IF4032", "Data Mining", "Dr. Hendra Wijaya, M.Sc.", id = 3),
+        CourseOption("IF2014", "Sistem Operasi", "Ir. Agus Santoso, M.T.", id = 4),
+        CourseOption("IF3170", "Sistem Cerdas & AI", "Dr. Sari Wulandari, M.Kom.", id = 5),
+        CourseOption("IF3018", "Jaringan Komputer", "Dimas Pratama, S.Kom., M.T.", id = 6)
     )
 
     fun init(context: Context) {
         if (initialized) return
         prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         loadFromPrefs()
+        ApiClient.authToken = authToken
         initialized = true
+        if (loggedIn) {
+            syncFromServer()
+        }
+    }
+
+    fun isLoggedIn(): Boolean = loggedIn && !authToken.isNullOrBlank()
+
+    fun getAuthToken(): String? = authToken
+
+    fun login(username: String, password: String, onResult: (Result<UserProfile>) -> Unit) {
+        scope.launch {
+            val result = runCatching {
+                val response = try {
+                    ApiClient.service.login(LoginRequest(username = username, password = password))
+                } catch (e: IOException) {
+                    throw IllegalStateException("Tidak dapat terhubung ke server API. Pastikan server PHP (port 8080) sedang berjalan.")
+                }
+
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(parseApiError(response))
+                }
+
+                val authBody = response.body() ?: throw IllegalStateException("Respons server kosong")
+                if (authBody.token.isBlank()) {
+                    throw IllegalStateException("Token autentikasi tidak diterima dari server")
+                }
+
+                val profile = authBody.user?.toDomain() ?: UserProfile(username = username)
+                ApiClient.authToken = authBody.token
+                val bootstrap = runCatching {
+                    val bsResp = ApiClient.service.getBootstrap()
+                    if (bsResp.isSuccessful) bsResp.body() else null
+                }.getOrNull()
+
+                Triple(authBody.token, profile, bootstrap)
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { (token, profile, bootstrap) ->
+                    authToken = token
+                    loggedIn = true
+                    ApiClient.authToken = token
+                    prefs?.edit()
+                        ?.putString(KEY_AUTH_TOKEN, token)
+                        ?.putBoolean(KEY_IS_LOGGED_IN, true)
+                        ?.apply()
+
+                    userProfile = profile
+                    saveProfile()
+                    if (bootstrap != null) {
+                        applyBootstrap(bootstrap)
+                    } else {
+                        notifyListeners()
+                    }
+                    onResult(Result.success(userProfile))
+                }.onFailure { error ->
+                    onResult(Result.failure(error))
+                }
+            }
+        }
+    }
+
+    fun register(request: RegisterRequest, onResult: (Result<UserProfile>) -> Unit) {
+        scope.launch {
+            val result = runCatching {
+                val response = try {
+                    ApiClient.service.register(request)
+                } catch (e: IOException) {
+                    throw IllegalStateException("Tidak dapat terhubung ke server API. Pastikan server PHP (port 8080) sedang berjalan.")
+                }
+
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(parseApiError(response))
+                }
+
+                val authBody = response.body() ?: throw IllegalStateException("Respons server kosong")
+                if (authBody.token.isBlank()) {
+                    throw IllegalStateException("Token autentikasi tidak diterima dari server")
+                }
+
+                val profile = authBody.user?.toDomain() ?: UserProfile(
+                    username = request.username,
+                    name = request.nama_lengkap,
+                    email = request.email
+                )
+                ApiClient.authToken = authBody.token
+                val bootstrap = runCatching {
+                    val bsResp = ApiClient.service.getBootstrap()
+                    if (bsResp.isSuccessful) bsResp.body() else null
+                }.getOrNull()
+
+                Triple(authBody.token, profile, bootstrap)
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { (token, profile, bootstrap) ->
+                    authToken = token
+                    loggedIn = true
+                    ApiClient.authToken = token
+                    prefs?.edit()
+                        ?.putString(KEY_AUTH_TOKEN, token)
+                        ?.putBoolean(KEY_IS_LOGGED_IN, true)
+                        ?.apply()
+
+                    userProfile = profile
+                    saveProfile()
+                    if (bootstrap != null) {
+                        applyBootstrap(bootstrap)
+                    } else {
+                        tasks.clear()
+                        saveTasks()
+                        notifyListeners()
+                    }
+                    onResult(Result.success(userProfile))
+                }.onFailure { error ->
+                    onResult(Result.failure(error))
+                }
+            }
+        }
+    }
+
+    fun logout(onComplete: (() -> Unit)? = null) {
+        val currentToken = authToken
+        scope.launch {
+            if (!currentToken.isNullOrBlank()) {
+                runCatching { ApiClient.service.logout() }
+            }
+
+            withContext(Dispatchers.Main) {
+                authToken = null
+                loggedIn = false
+                ApiClient.authToken = null
+
+                tasks.clear()
+                courses.clear()
+                courses.addAll(defaultCourses())
+                userProfile = UserProfile()
+
+                prefs?.edit()
+                    ?.remove(KEY_AUTH_TOKEN)
+                    ?.putBoolean(KEY_IS_LOGGED_IN, false)
+                    ?.remove(KEY_TASKS)
+                    ?.remove(KEY_PROFILE)
+                    ?.remove(KEY_COURSES)
+                    ?.apply()
+
+                notifyListeners()
+                onComplete?.invoke()
+            }
+        }
     }
 
     fun addListener(listener: () -> Unit) {
@@ -65,103 +245,421 @@ object TaskRepository {
 
     fun getAppPreferences(): AppPreferences = appPreferences
 
-    fun addTask(task: TaskItem) {
-        tasks.add(0, task)
+    fun syncFromServer(onResult: ((Result<Unit>) -> Unit)? = null) {
+        scope.launch {
+            val result = runCatching {
+                val response = ApiClient.service.getBootstrap()
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(parseApiError(response))
+                }
+                response.body() ?: throw IllegalStateException("Respons server kosong")
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { bootstrap ->
+                    applyBootstrap(bootstrap)
+                    onResult?.invoke(Result.success(Unit))
+                }.onFailure { error ->
+                    onResult?.invoke(Result.failure(error))
+                }
+            }
+        }
+    }
+
+    private fun applyBootstrap(bootstrap: BootstrapResponse) {
+        if (bootstrap.courses.isNotEmpty()) {
+            courses.clear()
+            courses.addAll(bootstrap.courses.map { it.toDomain() })
+            saveCourses()
+        }
+
+        bootstrap.profile?.let { dto ->
+            userProfile = dto.toDomain()
+            saveProfile()
+        }
+
+        bootstrap.preferences?.let { dto ->
+            dailySummaryTime = dto.waktu_ringkasan_harian.ifBlank { "07:00:00" }
+            appPreferences = dto.toDomain(appPreferences.googleCalendarSynced)
+            savePreferences()
+        }
+
+        val existingById = tasks.associateBy { it.id }
+        val syncedTasks = bootstrap.tasks.map { dto ->
+            dto.toDomain(existingById[dto.id.toString()])
+        }
+        tasks.clear()
+        tasks.addAll(syncedTasks)
         saveTasks()
         notifyListeners()
     }
 
-    fun updateTask(updated: TaskItem) {
-        val index = tasks.indexOfFirst { it.id == updated.id }
-        if (index != -1) {
-            tasks[index] = updated
-            saveTasks()
-            notifyListeners()
+    fun fetchTaskDetail(taskId: String, onResult: ((Result<TaskItem>) -> Unit)? = null) {
+        val numericId = taskId.toIntOrNull()
+        if (numericId == null || numericId <= 0) {
+            onResult?.invoke(Result.failure(IllegalArgumentException("ID tugas tidak valid")))
+            return
         }
-    }
 
-    fun deleteTask(taskId: String) {
-        val removed = tasks.removeAll { it.id == taskId }
-        if (removed) {
-            saveTasks()
-            notifyListeners()
-        }
-    }
-
-    fun toggleTaskCompleted(taskId: String) {
-        val index = tasks.indexOfFirst { it.id == taskId }
-        if (index != -1) {
-            val current = tasks[index]
-            val newStatus = if (current.status == TaskStatus.COMPLETED) {
-                TaskStatus.IN_PROGRESS
-            } else {
-                TaskStatus.COMPLETED
+        scope.launch {
+            val result = runCatching {
+                val response = ApiClient.service.getTaskDetail(numericId)
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(parseApiError(response))
+                }
+                val dto = response.body() ?: throw IllegalStateException("Detail tugas kosong")
+                dto.toDomain()
             }
-            val updatedSubTasks = if (newStatus == TaskStatus.COMPLETED) {
-                current.subTasks.map { it.copy(isCompleted = true, inProgress = false) }
-            } else {
-                current.subTasks
-            }
-            tasks[index] = current.copy(status = newStatus, subTasks = updatedSubTasks)
-            saveTasks()
-            notifyListeners()
-        }
-    }
 
-    fun toggleSubTask(taskId: String, subTaskId: String) {
-        val index = tasks.indexOfFirst { it.id == taskId }
-        if (index == -1) return
-        val task = tasks[index]
-        val updatedSubs = task.subTasks.map { sub ->
-            if (sub.id == subTaskId) {
-                sub.copy(isCompleted = !sub.isCompleted, inProgress = false)
-            } else {
-                sub
+            withContext(Dispatchers.Main) {
+                result.onSuccess { detailed ->
+                    upsertTaskInMemory(detailed)
+                    saveTasks()
+                    notifyListeners()
+                    onResult?.invoke(Result.success(detailed))
+                }.onFailure { error ->
+                    onResult?.invoke(Result.failure(error))
+                }
             }
         }
-        val allDone = updatedSubs.isNotEmpty() && updatedSubs.all { it.isCompleted }
-        val anyDone = updatedSubs.any { it.isCompleted }
-        val newStatus = when {
-            allDone -> TaskStatus.COMPLETED
-            anyDone -> TaskStatus.IN_PROGRESS
-            else -> TaskStatus.NOT_STARTED
+    }
+
+    fun addTask(task: TaskItem, onResult: ((Result<TaskItem>) -> Unit)? = null) {
+        val resolvedCourseId = resolveCourseId(task)
+        val request = task.toCreateRequest(resolvedCourseId)
+
+        scope.launch {
+            val result = runCatching {
+                val response = ApiClient.service.createTask(request)
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(parseApiError(response))
+                }
+                val dto = response.body() ?: throw IllegalStateException("Respons server kosong")
+                dto.toDomain()
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { created ->
+                    tasks.add(0, created)
+                    saveTasks()
+                    notifyListeners()
+                    onResult?.invoke(Result.success(created))
+                }.onFailure { error ->
+                    onResult?.invoke(Result.failure(error))
+                }
+            }
         }
-        tasks[index] = task.copy(subTasks = updatedSubs, status = newStatus)
-        saveTasks()
-        notifyListeners()
     }
 
-    fun addSubTask(taskId: String, title: String) {
-        val index = tasks.indexOfFirst { it.id == taskId }
-        if (index == -1) return
-        val task = tasks[index]
-        val updatedSubs = task.subTasks + SubTask(title = title)
-        val newStatus = if (task.status == TaskStatus.COMPLETED) TaskStatus.IN_PROGRESS else task.status
-        tasks[index] = task.copy(subTasks = updatedSubs, status = newStatus)
-        saveTasks()
-        notifyListeners()
-    }
-
-    fun clearCompletedTasks(): Int {
-        val completedCount = tasks.count { it.status == TaskStatus.COMPLETED }
-        if (completedCount > 0) {
-            tasks.removeAll { it.status == TaskStatus.COMPLETED }
-            saveTasks()
-            notifyListeners()
+    fun updateTask(updated: TaskItem, onResult: ((Result<TaskItem>) -> Unit)? = null) {
+        val numericId = updated.id.toIntOrNull()
+        if (numericId == null || numericId <= 0) {
+            onResult?.invoke(Result.failure(IllegalStateException("Tugas belum tersinkron dengan server")))
+            return
         }
-        return completedCount
+
+        val resolvedCourseId = resolveCourseId(updated)
+        val request = updated.toUpdateRequest(resolvedCourseId)
+
+        scope.launch {
+            val result = runCatching {
+                val response = ApiClient.service.updateTask(numericId, request)
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(parseApiError(response))
+                }
+                val dto = response.body() ?: throw IllegalStateException("Respons server kosong")
+                dto.toDomain(updated)
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { serverTask ->
+                    upsertTaskInMemory(serverTask)
+                    saveTasks()
+                    notifyListeners()
+                    onResult?.invoke(Result.success(serverTask))
+                }.onFailure { error ->
+                    onResult?.invoke(Result.failure(error))
+                }
+            }
+        }
     }
 
-    fun updateUserProfile(profile: UserProfile) {
-        userProfile = profile
-        saveProfile()
-        notifyListeners()
+    fun deleteTask(taskId: String, onResult: ((Result<Unit>) -> Unit)? = null) {
+        val numericId = taskId.toIntOrNull()
+        if (numericId == null || numericId <= 0) {
+            onResult?.invoke(Result.failure(IllegalStateException("Tugas belum tersinkron dengan server")))
+            return
+        }
+
+        scope.launch {
+            val result = runCatching {
+                val response = ApiClient.service.deleteTask(numericId)
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(parseApiError(response))
+                }
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess {
+                    tasks.removeAll { it.id == taskId }
+                    saveTasks()
+                    notifyListeners()
+                    onResult?.invoke(Result.success(Unit))
+                }.onFailure { error ->
+                    onResult?.invoke(Result.failure(error))
+                }
+            }
+        }
     }
 
-    fun updatePreferences(newPrefs: AppPreferences) {
+    fun toggleTaskCompleted(taskId: String, onResult: ((Result<TaskItem>) -> Unit)? = null) {
+        val numericId = taskId.toIntOrNull()
+        if (numericId == null || numericId <= 0) {
+            onResult?.invoke(Result.failure(IllegalStateException("Tugas belum tersinkron dengan server")))
+            return
+        }
+
+        val existing = getTaskById(taskId)
+        scope.launch {
+            val result = runCatching {
+                val response = ApiClient.service.toggleTaskCompleted(numericId)
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(parseApiError(response))
+                }
+                val dto = response.body() ?: throw IllegalStateException("Respons server kosong")
+                dto.toDomain(existing)
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { serverTask ->
+                    upsertTaskInMemory(serverTask)
+                    saveTasks()
+                    notifyListeners()
+                    onResult?.invoke(Result.success(serverTask))
+                }.onFailure { error ->
+                    onResult?.invoke(Result.failure(error))
+                }
+            }
+        }
+    }
+
+    fun toggleSubTask(
+        taskId: String,
+        subTaskId: String,
+        onResult: ((Result<TaskItem>) -> Unit)? = null
+    ) {
+        val numericTaskId = taskId.toIntOrNull()
+        val numericSubId = subTaskId.toIntOrNull()
+        if (numericTaskId == null || numericTaskId <= 0 || numericSubId == null || numericSubId <= 0) {
+            onResult?.invoke(Result.failure(IllegalStateException("Subtugas belum tersinkron dengan server")))
+            return
+        }
+
+        val existing = getTaskById(taskId)
+        scope.launch {
+            val result = runCatching {
+                val response = ApiClient.service.toggleSubTask(numericTaskId, numericSubId)
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(parseApiError(response))
+                }
+                val dto = response.body() ?: throw IllegalStateException("Respons server kosong")
+                dto.toDomain(existing)
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { serverTask ->
+                    upsertTaskInMemory(serverTask)
+                    saveTasks()
+                    notifyListeners()
+                    onResult?.invoke(Result.success(serverTask))
+                }.onFailure { error ->
+                    onResult?.invoke(Result.failure(error))
+                }
+            }
+        }
+    }
+
+    fun addSubTask(
+        taskId: String,
+        title: String,
+        onResult: ((Result<TaskItem>) -> Unit)? = null
+    ) {
+        val numericTaskId = taskId.toIntOrNull()
+        if (numericTaskId == null || numericTaskId <= 0) {
+            onResult?.invoke(Result.failure(IllegalStateException("Tugas belum tersinkron dengan server")))
+            return
+        }
+
+        val existing = getTaskById(taskId)
+        scope.launch {
+            val result = runCatching {
+                val response = ApiClient.service.addSubTask(numericTaskId, AddSubTaskRequest(title))
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(parseApiError(response))
+                }
+                val dto = response.body() ?: throw IllegalStateException("Respons server kosong")
+                dto.toDomain(existing)
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { serverTask ->
+                    upsertTaskInMemory(serverTask)
+                    saveTasks()
+                    notifyListeners()
+                    onResult?.invoke(Result.success(serverTask))
+                }.onFailure { error ->
+                    onResult?.invoke(Result.failure(error))
+                }
+            }
+        }
+    }
+
+    fun deleteSubTask(
+        taskId: String,
+        subTaskId: String,
+        onResult: ((Result<TaskItem>) -> Unit)? = null
+    ) {
+        val numericTaskId = taskId.toIntOrNull()
+        val numericSubId = subTaskId.toIntOrNull()
+        if (numericTaskId == null || numericTaskId <= 0 || numericSubId == null || numericSubId <= 0) {
+            onResult?.invoke(Result.failure(IllegalStateException("Subtugas belum tersinkron dengan server")))
+            return
+        }
+
+        val existing = getTaskById(taskId)
+        scope.launch {
+            val result = runCatching {
+                val response = ApiClient.service.deleteSubTask(numericTaskId, numericSubId)
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(parseApiError(response))
+                }
+                val dto = response.body()?.task
+                    ?: throw IllegalStateException("Respons server kosong")
+                dto.toDomain(existing)
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { serverTask ->
+                    upsertTaskInMemory(serverTask)
+                    saveTasks()
+                    notifyListeners()
+                    onResult?.invoke(Result.success(serverTask))
+                }.onFailure { error ->
+                    onResult?.invoke(Result.failure(error))
+                }
+            }
+        }
+    }
+
+    fun clearCompletedTasks(onResult: ((Result<Int>) -> Unit)? = null) {
+        scope.launch {
+            val result = runCatching {
+                val response = ApiClient.service.clearCompletedTasks()
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(parseApiError(response))
+                }
+                response.body()?.jumlah_dihapus ?: 0
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { removedCount ->
+                    tasks.removeAll { it.status == TaskStatus.COMPLETED }
+                    saveTasks()
+                    notifyListeners()
+                    onResult?.invoke(Result.success(removedCount))
+                }.onFailure { error ->
+                    onResult?.invoke(Result.failure(error))
+                }
+            }
+        }
+    }
+
+    fun updateUserProfile(profile: UserProfile, onResult: ((Result<UserProfile>) -> Unit)? = null) {
+        val request = profile.toUpdateRequest()
+
+        scope.launch {
+            val result = runCatching {
+                val response = ApiClient.service.updateProfile(request)
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(parseApiError(response))
+                }
+                val dto = response.body() ?: throw IllegalStateException("Respons server kosong")
+                dto.toDomain()
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { updated ->
+                    userProfile = updated
+                    saveProfile()
+                    notifyListeners()
+                    onResult?.invoke(Result.success(updated))
+                }.onFailure { error ->
+                    onResult?.invoke(Result.failure(error))
+                }
+            }
+        }
+    }
+
+    fun updatePreferences(
+        newPrefs: AppPreferences,
+        onResult: ((Result<AppPreferences>) -> Unit)? = null
+    ) {
         appPreferences = newPrefs
         savePreferences()
         notifyListeners()
+
+        val request = newPrefs.toUpdateRequest(dailySummaryTime)
+        scope.launch {
+            val result = runCatching {
+                val response = ApiClient.service.updatePreferences(request)
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(parseApiError(response))
+                }
+                val dto = response.body() ?: throw IllegalStateException("Respons server kosong")
+                dailySummaryTime = dto.waktu_ringkasan_harian.ifBlank { dailySummaryTime }
+                dto.toDomain(appPreferences.googleCalendarSynced)
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { serverPrefs ->
+                    appPreferences = serverPrefs
+                    savePreferences()
+                    notifyListeners()
+                    onResult?.invoke(Result.success(serverPrefs))
+                }.onFailure { error ->
+                    onResult?.invoke(Result.failure(error))
+                }
+            }
+        }
+    }
+
+    private fun resolveCourseId(task: TaskItem): Int {
+        if (task.courseId > 0) return task.courseId
+        val matched = courses.firstOrNull {
+            it.code.equals(task.courseCode, ignoreCase = true) ||
+                it.name.equals(task.courseName, ignoreCase = true)
+        }
+        return matched?.id?.takeIf { it > 0 } ?: courses.firstOrNull()?.id?.takeIf { it > 0 } ?: 1
+    }
+
+    private fun upsertTaskInMemory(task: TaskItem) {
+        val index = tasks.indexOfFirst { it.id == task.id }
+        if (index != -1) {
+            tasks[index] = task
+        } else {
+            tasks.add(0, task)
+        }
+    }
+
+    private fun parseApiError(response: Response<*>): String {
+        val raw = runCatching { response.errorBody()?.string() }.getOrNull().orEmpty()
+        if (raw.isNotBlank()) {
+            val message = runCatching { JSONObject(raw).optString("pesan") }.getOrNull()
+            if (!message.isNullOrBlank()) {
+                return message
+            }
+        }
+        return "Gagal terhubung ke server (HTTP ${response.code()})"
     }
 
     private fun loadFromPrefs() {
@@ -170,6 +668,32 @@ object TaskRepository {
             tasks.clear()
             tasks.addAll(createSampleTasks())
             return
+        }
+
+        authToken = sp.getString(KEY_AUTH_TOKEN, null)
+        loggedIn = sp.getBoolean(KEY_IS_LOGGED_IN, false) && !authToken.isNullOrBlank()
+
+        val coursesJson = sp.getString(KEY_COURSES, null)
+        if (!coursesJson.isNullOrBlank()) {
+            runCatching {
+                val arr = JSONArray(coursesJson)
+                val parsed = mutableListOf<CourseOption>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    parsed.add(
+                        CourseOption(
+                            code = obj.optString("code", ""),
+                            name = obj.optString("name", ""),
+                            lecturer = obj.optString("lecturer", ""),
+                            id = obj.optInt("id", 0)
+                        )
+                    )
+                }
+                if (parsed.isNotEmpty()) {
+                    courses.clear()
+                    courses.addAll(parsed)
+                }
+            }
         }
 
         val tasksJson = sp.getString(KEY_TASKS, null)
@@ -195,12 +719,14 @@ object TaskRepository {
             runCatching {
                 val obj = JSONObject(profileJson)
                 userProfile = UserProfile(
+                    username = obj.optString("username", userProfile.username),
                     name = obj.optString("name", userProfile.name),
                     major = obj.optString("major", userProfile.major),
                     university = obj.optString("university", userProfile.university),
                     nim = obj.optString("nim", userProfile.nim),
                     semester = obj.optString("semester", userProfile.semester),
-                    isActive = obj.optBoolean("isActive", true)
+                    isActive = obj.optBoolean("isActive", true),
+                    email = obj.optString("email", userProfile.email)
                 )
             }
         }
@@ -220,6 +746,21 @@ object TaskRepository {
         }
     }
 
+    private fun saveCourses() {
+        val arr = JSONArray()
+        courses.forEach { course ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", course.id)
+                    put("code", course.code)
+                    put("name", course.name)
+                    put("lecturer", course.lecturer)
+                }
+            )
+        }
+        prefs?.edit()?.putString(KEY_COURSES, arr.toString())?.apply()
+    }
+
     private fun saveTasks() {
         val arr = JSONArray()
         tasks.forEach { arr.put(taskToJson(it)) }
@@ -228,12 +769,14 @@ object TaskRepository {
 
     private fun saveProfile() {
         val obj = JSONObject().apply {
+            put("username", userProfile.username)
             put("name", userProfile.name)
             put("major", userProfile.major)
             put("university", userProfile.university)
             put("nim", userProfile.nim)
             put("semester", userProfile.semester)
             put("isActive", userProfile.isActive)
+            put("email", userProfile.email)
         }
         prefs?.edit()?.putString(KEY_PROFILE, obj.toString())?.apply()
     }
@@ -252,6 +795,7 @@ object TaskRepository {
     private fun taskToJson(task: TaskItem): JSONObject = JSONObject().apply {
         put("id", task.id)
         put("title", task.title)
+        put("courseId", task.courseId)
         put("courseCode", task.courseCode)
         put("courseName", task.courseName)
         put("semesterLabel", task.semesterLabel)
@@ -267,6 +811,9 @@ object TaskRepository {
         put("reminderEnabled", task.reminderEnabled)
         put("repoLink", task.repoLink)
         put("attachmentName", task.attachmentName)
+        if (task.apiProgressPercent != null) {
+            put("apiProgressPercent", task.apiProgressPercent)
+        }
         val subArr = JSONArray()
         task.subTasks.forEach { sub ->
             subArr.put(JSONObject().apply {
@@ -313,7 +860,9 @@ object TaskRepository {
             reminderEnabled = obj.optBoolean("reminderEnabled", true),
             repoLink = obj.optString("repoLink", ""),
             attachmentName = obj.optString("attachmentName", ""),
-            subTasks = subs
+            subTasks = subs,
+            courseId = obj.optInt("courseId", 1),
+            apiProgressPercent = if (obj.has("apiProgressPercent")) obj.optInt("apiProgressPercent") else null
         )
     }
 
@@ -321,7 +870,7 @@ object TaskRepository {
         val today = LocalDate.now()
         return listOf(
             TaskItem(
-                id = "task-1",
+                id = "1",
                 title = "Proyek Akhir Aplikasi Mobile",
                 courseCode = "IF3024",
                 courseName = "Pemrograman Android",
@@ -339,14 +888,15 @@ object TaskRepository {
                 repoLink = "github.com/org/repo-template",
                 attachmentName = "Pedoman_Proyek_2024.pdf",
                 subTasks = listOf(
-                    SubTask("sub-1", "Desain mockup UI Figma", isCompleted = true),
-                    SubTask("sub-2", "Setup repository GitHub dan project base", isCompleted = true),
-                    SubTask("sub-3", "Implementasi Room Database & ViewModel", isCompleted = false, inProgress = true),
-                    SubTask("sub-4", "Uji coba APK di emulator dan device fisik", isCompleted = false)
-                )
+                    SubTask("1", "Desain mockup UI Figma", isCompleted = true),
+                    SubTask("2", "Setup repository GitHub dan project base", isCompleted = true),
+                    SubTask("3", "Implementasi Room Database & ViewModel", isCompleted = false, inProgress = true),
+                    SubTask("4", "Uji coba APK di emulator dan device fisik", isCompleted = false)
+                ),
+                courseId = 1
             ),
             TaskItem(
-                id = "task-2",
+                id = "2",
                 title = "Laporan Normalisasi Database",
                 courseCode = "IF2011",
                 courseName = "Basis Data",
@@ -363,13 +913,14 @@ object TaskRepository {
                 reminderEnabled = true,
                 attachmentName = "Studi_Kasus_Ritel_3NF.pdf",
                 subTasks = listOf(
-                    SubTask("sub-2-1", "Identifikasi atribut unnormalized", isCompleted = false),
-                    SubTask("sub-2-2", "Transformasi 1NF, 2NF, dan 3NF", isCompleted = false),
-                    SubTask("sub-2-3", "Susun laporan PDF & ekspor SQL", isCompleted = false)
-                )
+                    SubTask("5", "Identifikasi atribut unnormalized", isCompleted = false),
+                    SubTask("6", "Transformasi 1NF, 2NF, dan 3NF", isCompleted = false),
+                    SubTask("7", "Susun laporan PDF & ekspor SQL", isCompleted = false)
+                ),
+                courseId = 2
             ),
             TaskItem(
-                id = "task-3",
+                id = "3",
                 title = "Implementasi Algoritma K-Means",
                 courseCode = "IF4032",
                 courseName = "Data Mining",
@@ -387,13 +938,14 @@ object TaskRepository {
                 repoLink = "github.com/org/kmeans-mall-customer",
                 attachmentName = "Mall_Customers.csv",
                 subTasks = listOf(
-                    SubTask("sub-3-1", "Exploratory Data Analysis & Preprocessing", isCompleted = true),
-                    SubTask("sub-3-2", "Tuning jumlah klaster (Elbow Method)", isCompleted = true),
-                    SubTask("sub-3-3", "Visualisasi hasil & analisis insight", isCompleted = false, inProgress = true)
-                )
+                    SubTask("8", "Exploratory Data Analysis & Preprocessing", isCompleted = true),
+                    SubTask("9", "Tuning jumlah klaster (Elbow Method)", isCompleted = true),
+                    SubTask("10", "Visualisasi hasil & analisis insight", isCompleted = false, inProgress = true)
+                ),
+                courseId = 3
             ),
             TaskItem(
-                id = "task-4",
+                id = "4",
                 title = "Simulasi Penjadwalan CPU Round Robin",
                 courseCode = "IF2014",
                 courseName = "Sistem Operasi",
@@ -409,12 +961,13 @@ object TaskRepository {
                 status = TaskStatus.NOT_STARTED,
                 reminderEnabled = true,
                 subTasks = listOf(
-                    SubTask("sub-4-1", "Implementasi antrean proses", isCompleted = false),
-                    SubTask("sub-4-2", "Generate Gantt Chart & perbandingan metrik", isCompleted = false)
-                )
+                    SubTask("11", "Implementasi antrean proses", isCompleted = false),
+                    SubTask("12", "Generate Gantt Chart & perbandingan metrik", isCompleted = false)
+                ),
+                courseId = 4
             ),
             TaskItem(
-                id = "task-5",
+                id = "5",
                 title = "Analisis Clustering Kasus E-Commerce",
                 courseCode = "IF4032",
                 courseName = "Data Mining",
@@ -428,10 +981,11 @@ object TaskRepository {
                 weightLabel = "Bobot: 20% Nilai",
                 priority = TaskPriority.LOW,
                 status = TaskStatus.NOT_STARTED,
-                reminderEnabled = false
+                reminderEnabled = false,
+                courseId = 3
             ),
             TaskItem(
-                id = "task-6",
+                id = "6",
                 title = "Desain ERD Toko Buku Online",
                 courseCode = "IF2011",
                 courseName = "Basis Data",
@@ -448,12 +1002,13 @@ object TaskRepository {
                 reminderEnabled = false,
                 attachmentName = "ERD_TokoBuku_Final.pdf",
                 subTasks = listOf(
-                    SubTask("sub-6-1", "Identifikasi entitas dan relasi", isCompleted = true),
-                    SubTask("sub-6-2", "Validasi relasi many-to-many", isCompleted = true)
-                )
+                    SubTask("13", "Identifikasi entitas dan relasi", isCompleted = true),
+                    SubTask("14", "Validasi relasi many-to-many", isCompleted = true)
+                ),
+                courseId = 2
             ),
             TaskItem(
-                id = "task-7",
+                id = "7",
                 title = "Ringkasan Arsitektur Neural Network",
                 courseCode = "IF3170",
                 courseName = "Sistem Cerdas & AI",
@@ -467,10 +1022,11 @@ object TaskRepository {
                 weightLabel = "Bobot: 10% Nilai",
                 priority = TaskPriority.MEDIUM,
                 status = TaskStatus.COMPLETED,
-                reminderEnabled = false
+                reminderEnabled = false,
+                courseId = 5
             ),
             TaskItem(
-                id = "task-8",
+                id = "8",
                 title = "Konfigurasi Routing OSPF Cisco Packet Tracer",
                 courseCode = "IF3018",
                 courseName = "Jaringan Komputer",
@@ -484,7 +1040,8 @@ object TaskRepository {
                 weightLabel = "Bobot: 15% Nilai",
                 priority = TaskPriority.MEDIUM,
                 status = TaskStatus.COMPLETED,
-                reminderEnabled = false
+                reminderEnabled = false,
+                courseId = 6
             )
         )
     }

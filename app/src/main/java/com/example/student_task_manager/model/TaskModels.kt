@@ -50,20 +50,25 @@ data class TaskItem(
     val reminderEnabled: Boolean = true,
     val repoLink: String = "",
     val attachmentName: String = "",
-    val subTasks: List<SubTask> = emptyList()
+    val subTasks: List<SubTask> = emptyList(),
+    val courseId: Int = 1,
+    val apiProgressPercent: Int? = null
 ) {
     val progressPercent: Int
         get() {
             if (status == TaskStatus.COMPLETED) return 100
-            if (subTasks.isEmpty()) {
-                return when (status) {
-                    TaskStatus.NOT_STARTED -> 0
-                    TaskStatus.IN_PROGRESS -> 50
-                    TaskStatus.COMPLETED -> 100
-                }
+            if (subTasks.isNotEmpty()) {
+                val done = subTasks.count { it.isCompleted }
+                return ((done * 100f) / subTasks.size).toInt()
             }
-            val done = subTasks.count { it.isCompleted }
-            return ((done * 100f) / subTasks.size).toInt()
+            if (apiProgressPercent != null) {
+                return apiProgressPercent.coerceIn(0, 100)
+            }
+            return when (status) {
+                TaskStatus.NOT_STARTED -> 0
+                TaskStatus.IN_PROGRESS -> 50
+                TaskStatus.COMPLETED -> 100
+            }
         }
 
     val completedSubTaskCount: Int
@@ -71,12 +76,14 @@ data class TaskItem(
 }
 
 data class UserProfile(
+    val username: String = "admin",
     val name: String = "Bagus Pratama",
     val major: String = "Teknik Informatika",
     val university: String = "Universitas Indonesia",
     val nim: String = "2106012345",
     val semester: String = "Semester 5",
-    val isActive: Boolean = true
+    val isActive: Boolean = true,
+    val email: String = "bagus.pratama@ui.ac.id"
 )
 
 data class AppPreferences(
@@ -90,5 +97,6 @@ data class AppPreferences(
 data class CourseOption(
     val code: String,
     val name: String,
-    val lecturer: String
+    val lecturer: String,
+    val id: Int = 0
 )

@@ -19,6 +19,7 @@ class MetaController
     public function __construct()
     {
         $this->pdo = Database::getConnection();
+        $this->userId = Helper::resolveUserId($this->pdo, false);
     }
 
     /**
@@ -222,7 +223,7 @@ class MetaController
      */
     private function ambilProfile()
     {
-        $query = "SELECT id, nim, nama_lengkap, email, program_studi, universitas, semester_saat_ini, status_akademik
+        $query = "SELECT id, username, nim, nama_lengkap, email, program_studi, universitas, semester_saat_ini, status_akademik
                   FROM users WHERE id = ? LIMIT 1";
         $stmt = $this->pdo->prepare($query);
         $stmt->execute([$this->userId]);

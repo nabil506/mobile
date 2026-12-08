@@ -50,11 +50,13 @@ class DetailTugasActivity : AppCompatActivity() {
         setupListeners()
         TaskRepository.addListener(repoListener)
         renderTask()
+        TaskRepository.fetchTaskDetail(taskId)
     }
 
     override fun onResume() {
         super.onResume()
         renderTask()
+        TaskRepository.fetchTaskDetail(taskId)
     }
 
     override fun onDestroy() {
@@ -117,7 +119,15 @@ class DetailTugasActivity : AppCompatActivity() {
         }
 
         binding.btnToggleComplete.setOnClickListener {
-            TaskRepository.toggleTaskCompleted(taskId)
+            TaskRepository.toggleTaskCompleted(taskId) { result ->
+                result.onFailure { err ->
+                    Toast.makeText(
+                        this,
+                        err.message ?: "Gagal memperbarui status tugas",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
         }
 
         binding.btnDeleteTask.setOnClickListener {
@@ -271,7 +281,15 @@ class DetailTugasActivity : AppCompatActivity() {
             }
 
             subBinding.root.setOnClickListener {
-                TaskRepository.toggleSubTask(task.id, sub.id)
+                TaskRepository.toggleSubTask(task.id, sub.id) { result ->
+                    result.onFailure { err ->
+                        Toast.makeText(
+                            this,
+                            err.message ?: "Gagal memperbarui subtugas",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
             }
             container.addView(subBinding.root)
         }
@@ -288,7 +306,15 @@ class DetailTugasActivity : AppCompatActivity() {
             .setPositiveButton("Tambah") { _, _ ->
                 val title = input.text?.toString()?.trim().orEmpty()
                 if (title.isNotEmpty()) {
-                    TaskRepository.addSubTask(taskId, title)
+                    TaskRepository.addSubTask(taskId, title) { result ->
+                        result.onFailure { err ->
+                            Toast.makeText(
+                                this,
+                                err.message ?: "Gagal menambah subtugas",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
                 }
             }
             .setNegativeButton("Batal", null)
@@ -300,9 +326,18 @@ class DetailTugasActivity : AppCompatActivity() {
             .setTitle("Hapus Tugas?")
             .setMessage("Tugas yang dihapus tidak dapat dikembalikan.")
             .setPositiveButton("Hapus") { _, _ ->
-                TaskRepository.deleteTask(taskId)
-                Toast.makeText(this, "Tugas berhasil dihapus", Toast.LENGTH_SHORT).show()
-                finish()
+                TaskRepository.deleteTask(taskId) { result ->
+                    result.onSuccess {
+                        Toast.makeText(this, "Tugas berhasil dihapus", Toast.LENGTH_SHORT).show()
+                        finish()
+                    }.onFailure { err ->
+                        Toast.makeText(
+                            this,
+                            err.message ?: "Gagal menghapus tugas",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
             }
             .setNegativeButton("Batal", null)
             .show()

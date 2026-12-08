@@ -46,13 +46,21 @@ class PengaturanActivity : AppCompatActivity() {
         content.switchDeadlineReminder.setOnCheckedChangeListener { _, isChecked ->
             if (updatingSwitches) return@setOnCheckedChangeListener
             val current = TaskRepository.getAppPreferences()
-            TaskRepository.updatePreferences(current.copy(deadlineReminder = isChecked))
+            TaskRepository.updatePreferences(current.copy(deadlineReminder = isChecked)) { result ->
+                result.onFailure { err ->
+                    Toast.makeText(this, err.message ?: "Gagal menyimpan preferensi", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
 
         content.switchDailySummary.setOnCheckedChangeListener { _, isChecked ->
             if (updatingSwitches) return@setOnCheckedChangeListener
             val current = TaskRepository.getAppPreferences()
-            TaskRepository.updatePreferences(current.copy(dailySummary = isChecked))
+            TaskRepository.updatePreferences(current.copy(dailySummary = isChecked)) { result ->
+                result.onFailure { err ->
+                    Toast.makeText(this, err.message ?: "Gagal menyimpan preferensi", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
 
         content.rowReminderInterval.setOnClickListener {
@@ -61,7 +69,11 @@ class PengaturanActivity : AppCompatActivity() {
                 .setTitle("Waktu Pengingat Standar")
                 .setItems(intervals) { _, which ->
                     val current = TaskRepository.getAppPreferences()
-                    TaskRepository.updatePreferences(current.copy(reminderInterval = intervals[which]))
+                    TaskRepository.updatePreferences(current.copy(reminderInterval = intervals[which])) { result ->
+                        result.onFailure { err ->
+                            Toast.makeText(this, err.message ?: "Gagal menyimpan interval", Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 }
                 .show()
         }
@@ -85,8 +97,13 @@ class PengaturanActivity : AppCompatActivity() {
                 .setTitle("Hapus Semua Tugas Selesai?")
                 .setMessage("Sebanyak $completedCount arsip tugas yang telah selesai akan dihapus permanen.")
                 .setPositiveButton("Hapus") { _, _ ->
-                    val removed = TaskRepository.clearCompletedTasks()
-                    Toast.makeText(this, "$removed tugas selesai telah dibersihkan", Toast.LENGTH_SHORT).show()
+                    TaskRepository.clearCompletedTasks { result ->
+                        result.onSuccess { removed ->
+                            Toast.makeText(this, "$removed tugas selesai telah dibersihkan", Toast.LENGTH_SHORT).show()
+                        }.onFailure { err ->
+                            Toast.makeText(this, err.message ?: "Gagal membersihkan tugas selesai", Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 }
                 .setNegativeButton("Batal", null)
                 .show()
@@ -113,7 +130,10 @@ class PengaturanActivity : AppCompatActivity() {
                 .setTitle("Keluar dari Akun?")
                 .setMessage("Kamu akan keluar dari sesi akun ${TaskRepository.getUserProfile().name}.")
                 .setPositiveButton("Keluar") { _, _ ->
-                    Toast.makeText(this, "Sesi akun berhasil dikeluarkan", Toast.LENGTH_SHORT).show()
+                    TaskRepository.logout {
+                        Toast.makeText(this, "Sesi akun berhasil dikeluarkan", Toast.LENGTH_SHORT).show()
+                        NavigationHelper.openLoginFresh(this)
+                    }
                 }
                 .setNegativeButton("Batal", null)
                 .show()
@@ -127,6 +147,7 @@ class PengaturanActivity : AppCompatActivity() {
         super.onResume()
         findViewById<BottomNavigationView>(R.id.bottomNavigation).selectedItemId = R.id.nav_pengaturan
         renderSettings()
+        TaskRepository.syncFromServer()
     }
 
     override fun onDestroy() {
@@ -137,7 +158,11 @@ class PengaturanActivity : AppCompatActivity() {
     private fun selectTheme(mode: AppThemeMode) {
         val current = TaskRepository.getAppPreferences()
         if (current.themeMode == mode) return
-        TaskRepository.updatePreferences(current.copy(themeMode = mode))
+        TaskRepository.updatePreferences(current.copy(themeMode = mode)) { result ->
+            result.onFailure { err ->
+                Toast.makeText(this, err.message ?: "Gagal menyimpan tema", Toast.LENGTH_SHORT).show()
+            }
+        }
         NavigationHelper.applySavedTheme(mode)
     }
 
@@ -233,8 +258,13 @@ class PengaturanActivity : AppCompatActivity() {
                         nim = etNim.text.toString().trim().ifEmpty { current.nim },
                         semester = etSemester.text.toString().trim().ifEmpty { current.semester }
                     )
-                )
-                Toast.makeText(this, "Profil berhasil diperbarui", Toast.LENGTH_SHORT).show()
+                ) { result ->
+                    result.onSuccess {
+                        Toast.makeText(this, "Profil berhasil diperbarui", Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(this, err.message ?: "Gagal memperbarui profil", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
             .setNegativeButton("Batal", null)
             .show()
