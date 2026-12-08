@@ -18,7 +18,8 @@ Panduan ini disusun agar bisa langsung dijalankan di **Windows** maupun **Linux*
 9. [Cara Uji REST API di Bruno & Postman](#cara-uji-rest-api-di-bruno--postman)
 10. [Cara Uji REST API via Terminal (`curl`)](#cara-uji-rest-api-via-terminal-curl)
 11. [Menjalankan Aplikasi Android](#menjalankan-aplikasi-android)
-12. [Troubleshooting (Solusi Masalah Umum)](#troubleshooting-solusi-masalah-umum)
+12. [Panduan Git (Pull & Kembali ke Commit Sebelum/Sesudah)](#panduan-git-pull--kembali-ke-commit-sebelumsesudah)
+13. [Troubleshooting (Solusi Masalah Umum)](#troubleshooting-solusi-masalah-umum)
 
 ---
 
@@ -384,6 +385,62 @@ curl.exe -i -H "X-API-Key: task-manager-dev-key" -H "Content-Type: application/j
 5. Untuk menjalankan unit test & build debug dari terminal:
    * **Windows:** `gradlew.bat testDebugUnitTest assembleDebug`
    * **Linux:** `./gradlew testDebugUnitTest assembleDebug`
+
+---
+
+## Panduan Git (Pull & Kembali ke Commit Sebelum/Sesudah)
+
+### 1. Mengambil Update Terbaru (`git pull`)
+```bash
+git pull origin main
+```
+Jika ada perubahan lokal sementara yang bentrok saat `pull`:
+```bash
+git stash
+git pull origin main
+git stash pop
+```
+
+### 2. Melihat Daftar Riwayat Commit
+```bash
+git log --oneline -n 10
+```
+Referensi commit penting pada repo ini:
+* `568293d` — Commit sebelum integrasi Retrofit & fitur Login/Register
+* `c8954f1` — Commit penambahan fitur Login/Register, akun dummy `admin`/`admin123`, & integrasi penuh API
+
+### 3. Berpindah Sementara ke Commit Sebelumnya & Kembali ke Terbaru (Aman)
+Untuk mengecek atau menjalankan kondisi kode di commit sebelumnya tanpa menghapus riwayat:
+```bash
+# Pindah sementara ke commit sebelumnya (contoh: 568293d)
+git checkout 568293d
+
+# Kembali ke commit terbaru (sesudah) di branch main
+git switch main
+# atau: git checkout main
+```
+
+### 4. Rollback Permanen Lokal ke Commit Sebelumnya & Kembali Lagi ke Sesudahnya
+> **Peringatan:** `git reset --hard` akan menimpa file di working directory dan menghapus perubahan lokal yang belum di-commit.
+```bash
+# Kembalikan branch lokal ke commit tertentu (mis. sebelum Login/Register)
+git reset --hard 568293d
+
+# Kembali lagi ke commit terbaru di GitHub (sesudah)
+git reset --hard origin/main
+# atau: git pull origin main
+```
+Untuk melihat riwayat perpindahan HEAD lokal jika perlu kembali ke commit lokal tertentu:
+```bash
+git reflog
+```
+
+### 5. Membatalkan Commit di Remote Secara Aman (`git revert`)
+Jika perubahan sudah ter-push ke GitHub dan ingin dibatalkan tanpa `force-push`:
+```bash
+git revert <HASH_COMMIT>
+git push origin main
+```
 
 ---
 
