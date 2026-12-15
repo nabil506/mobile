@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">Student Task Manager</string>
+    <string name="nav_beranda">Beranda</string>
+    <string name="nav_tugas">Tugas</string>
+    <string name="nav_kalender">Kalender</string>
+    <string name="nav_pengaturan">Pengaturan</string>
+    <string name="subtitle_tugas_kuliah">Tugas Kuliah</string>
+    <string name="title_daftar_tugas">DaftarTugas</string>
+    <string name="title_tambah_tugas">Tambah Tugas</string>
+    <string name="title_edit_tugas">Edit Tugas</string>
+    <string name="title_detail_tugas">Detail Tugas</string>
+    <string name="title_login">Masuk</string>
+    <string name="title_register">Daftar Akun</string>
+    <string name="footer_settings">Dibuat untuk mahasiswa Indonesia tangguh • 2025</string>
+</resources>
