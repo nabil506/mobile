@@ -22,6 +22,7 @@ import com.example.student_task_manager.network.CreateNotificationRequest
 import com.example.student_task_manager.network.LoginRequest
 import com.example.student_task_manager.network.PatchTaskReminderRequest
 import com.example.student_task_manager.network.RegisterRequest
+import com.example.student_task_manager.network.TaskDto
 import com.example.student_task_manager.network.toCreateRequest
 import com.example.student_task_manager.network.toDomain
 import com.example.student_task_manager.network.toUpdateRequest
@@ -40,9 +41,13 @@ import retrofit2.Response
 import java.io.File
 import java.io.IOException
 import java.time.LocalDate
+import java.time.OffsetDateTime
 import java.util.UUID
 
 object TaskRepository {
+
+    const val BACKUP_APP_NAME = "Student Task Manager"
+    const val BACKUP_FORMAT_VERSION = 1
 
     private const val PREF_NAME = "student_task_manager_prefs"
     private const val KEY_TASKS = "tasks_json"
@@ -336,6 +341,190 @@ object TaskRepository {
 
         rescheduleRemindersIfReady()
         notifyListeners()
+    }
+
+    data class RestoreSummary(
+        val tasksCreated: Int,
+        val tasksUpdated: Int,
+        val subTasksRestored: Int,
+        val attachmentsSkipped: Int
+    )
+
+    /**
+     * Membentuk isi file cadangan (.json) dari data akun yang sedang login:
+     * profil, preferensi, daftar mata kuliah, dan seluruh tugas beserta
+     * subtugas serta metadata lampirannya.
+     */
+    fun buildBackupJson(): String {
+        val root = JSONObject().apply {
+            put("app", BACKUP_APP_NAME)
+            put("format_version", BACKUP_FORMAT_VERSION)
+            put("exported_at", OffsetDateTime.now().withNano(0).toString())
+            put("account", JSONObject().apply {
+                put("username", userProfile.username)
+                put("name", userProfile.name)
+                put("email", userProfile.email)
+            })
+            put("profile", profileToJson())
+            put("preferences", preferencesToJson())
+            put("courses", coursesToJson())
+            put(
+                "tasks",
+                JSONArray().apply {
+                    tasks.forEach { put(taskToJson(it)) }
+                }
+            )
+        }
+        return root.toString(2)
+    }
+
+    /**
+     * Memulihkan cadangan ke akun yang sedang login. Tugas yang belum ada di
+     * server dibuat baru, tugas yang sudah ada diperbarui, lalu subtugas
+     * dipulihkan lewat endpoint subtugas. File foto lampiran tidak ikut karena
+     * file biner tidak disimpan di dalam JSON.
+     */
+    fun restoreBackup(json: String, onResult: (Result<RestoreSummary>) -> Unit) {
+        if (!isLoggedIn()) {
+            onResult(Result.failure(IllegalStateException("Sesi login tidak valid. Silakan login ulang.")))
+            return
+        }
+
+        val root = runCatching { JSONObject(json) }.getOrElse { error ->
+            onResult(Result.failure(IllegalArgumentException("File cadangan tidak valid atau rusak.", error)))
+            return
+        }
+
+        val formatVersion = root.optInt("format_version", root.optInt("version", 0))
+        if (formatVersion != BACKUP_FORMAT_VERSION) {
+            onResult(
+                Result.failure(
+                    IllegalArgumentException("Versi file cadangan ($formatVersion) tidak didukung aplikasi ini.")
+                )
+            )
+            return
+        }
+
+        scope.launch {
+            val result = runCatching {
+                var tasksCreated = 0
+                var tasksUpdated = 0
+                var subTasksRestored = 0
+                var attachmentsSkipped = 0
+
+                root.optJSONObject("profile")?.let { obj ->
+                    val restored = userProfile.copy(
+                        name = obj.optString("name", userProfile.name),
+                        major = obj.optString("major", userProfile.major),
+                        university = obj.optString("university", userProfile.university),
+                        nim = obj.optString("nim", userProfile.nim),
+                        semester = obj.optString("semester", userProfile.semester),
+                        isActive = obj.optBoolean("isActive", userProfile.isActive),
+                        email = obj.optString("email", userProfile.email)
+                    )
+                    val response = ApiClient.service.updateProfile(restored.toUpdateRequest())
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException(parseApiError(response))
+                    }
+                    userProfile = response.body()?.toDomain() ?: restored
+                    saveProfile()
+                }
+
+                root.optJSONObject("preferences")?.let { obj ->
+                    val restored = AppPreferences(
+                        deadlineReminder = obj.optBoolean("deadlineReminder", appPreferences.deadlineReminder),
+                        dailySummary = obj.optBoolean("dailySummary", appPreferences.dailySummary),
+                        reminderInterval = obj.optString("reminderInterval", appPreferences.reminderInterval),
+                        themeMode = AppThemeMode.fromPref(
+                            obj.optInt("themeMode", appPreferences.themeMode.prefValue)
+                        ),
+                        googleCalendarSynced = obj.optBoolean(
+                            "googleCalendarSynced",
+                            appPreferences.googleCalendarSynced
+                        )
+                    )
+                    val response = ApiClient.service.updatePreferences(
+                        restored.toUpdateRequest(dailySummaryTime)
+                    )
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException(parseApiError(response))
+                    }
+                    appPreferences = restored
+                    savePreferences()
+                }
+
+                val tasksArray = root.optJSONArray("tasks") ?: JSONArray()
+                for (index in 0 until tasksArray.length()) {
+                    val taskJson = tasksArray.optJSONObject(index) ?: continue
+                    val task = taskFromJson(taskJson)
+                    val courseId = resolveRestoreCourseId(task)
+                    val numericId = task.id.toIntOrNull()
+                    val existsOnServer = numericId != null && numericId > 0 &&
+                        tasks.any { it.id == numericId.toString() }
+
+                    if (existsOnServer) {
+                        val response = ApiClient.service.updateTask(numericId!!, task.toUpdateRequest(courseId))
+                        if (!response.isSuccessful) {
+                            throw IllegalStateException("${parseApiError(response)} (${task.title})")
+                        }
+                        response.body()?.let { dto -> upsertTaskInMemory(dto.toDomain(task)) }
+                        tasksUpdated++
+                    } else {
+                        val response = ApiClient.service.createTask(task.toCreateRequest(courseId))
+                        if (!response.isSuccessful) {
+                            throw IllegalStateException("${parseApiError(response)} (${task.title})")
+                        }
+                        val createdDto = response.body()
+                            ?: throw IllegalStateException("Respons server kosong untuk ${task.title}")
+                        tasks.add(0, createdDto.toDomain())
+                        tasksCreated++
+                        attachmentsSkipped += task.attachments.size
+
+                        var latestDto: TaskDto? = null
+                        task.subTasks.forEach { subTask ->
+                            val subResponse = ApiClient.service.addSubTask(
+                                createdDto.id,
+                                AddSubTaskRequest(subTask.title)
+                            )
+                            if (subResponse.isSuccessful) {
+                                subTasksRestored++
+                                subResponse.body()?.let { latestDto = it }
+                            }
+                        }
+
+                        val serverSubTasks = latestDto?.subtasks.orEmpty()
+                        task.subTasks.filter { it.isCompleted }.forEach { subTask ->
+                            val match = serverSubTasks.firstOrNull {
+                                it.judul == subTask.title && it.status != "selesai"
+                            }
+                            if (match != null) {
+                                runCatching {
+                                    ApiClient.service.toggleSubTask(createdDto.id, match.id)
+                                }
+                            }
+                        }
+                        latestDto?.let { dto -> upsertTaskInMemory(dto.toDomain(task)) }
+                    }
+                }
+
+                saveTasks()
+                rescheduleRemindersIfReady()
+                RestoreSummary(tasksCreated, tasksUpdated, subTasksRestored, attachmentsSkipped)
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { notifyListeners() }
+                onResult(result)
+            }
+        }
+    }
+
+    private fun resolveRestoreCourseId(task: TaskItem): Int {
+        val byCode = courses.firstOrNull { it.code.equals(task.courseCode, ignoreCase = true) }
+        if (byCode != null && byCode.id > 0) return byCode.id
+        val byId = courses.firstOrNull { it.id == task.courseId }
+        if (byId != null && byId.id > 0) return byId.id
+        return courses.firstOrNull()?.id?.takeIf { it > 0 } ?: 1
     }
 
     fun fetchTaskDetail(taskId: String, onResult: ((Result<TaskItem>) -> Unit)? = null) {
@@ -1151,18 +1340,7 @@ object TaskRepository {
     }
 
     private fun saveCourses() {
-        val arr = JSONArray()
-        courses.forEach { course ->
-            arr.put(
-                JSONObject().apply {
-                    put("id", course.id)
-                    put("code", course.code)
-                    put("name", course.name)
-                    put("lecturer", course.lecturer)
-                }
-            )
-        }
-        prefs?.edit()?.putString(KEY_COURSES, arr.toString())?.apply()
+        prefs?.edit()?.putString(KEY_COURSES, coursesToJson().toString())?.apply()
     }
 
     private fun saveTasks() {
@@ -1172,29 +1350,44 @@ object TaskRepository {
     }
 
     private fun saveProfile() {
-        val obj = JSONObject().apply {
-            put("username", userProfile.username)
-            put("name", userProfile.name)
-            put("major", userProfile.major)
-            put("university", userProfile.university)
-            put("nim", userProfile.nim)
-            put("semester", userProfile.semester)
-            put("isActive", userProfile.isActive)
-            put("email", userProfile.email)
-            put("avatarUrl", userProfile.avatarUrl)
-        }
-        prefs?.edit()?.putString(KEY_PROFILE, obj.toString())?.apply()
+        prefs?.edit()?.putString(KEY_PROFILE, profileToJson().toString())?.apply()
     }
 
     private fun savePreferences() {
-        val obj = JSONObject().apply {
-            put("deadlineReminder", appPreferences.deadlineReminder)
-            put("dailySummary", appPreferences.dailySummary)
-            put("reminderInterval", appPreferences.reminderInterval)
-            put("themeMode", appPreferences.themeMode.prefValue)
-            put("googleCalendarSynced", appPreferences.googleCalendarSynced)
+        prefs?.edit()?.putString(KEY_PREFS, preferencesToJson().toString())?.apply()
+    }
+
+    private fun coursesToJson(): JSONArray = JSONArray().apply {
+        courses.forEach { course ->
+            put(
+                JSONObject().apply {
+                    put("id", course.id)
+                    put("code", course.code)
+                    put("name", course.name)
+                    put("lecturer", course.lecturer)
+                }
+            )
         }
-        prefs?.edit()?.putString(KEY_PREFS, obj.toString())?.apply()
+    }
+
+    private fun profileToJson(): JSONObject = JSONObject().apply {
+        put("username", userProfile.username)
+        put("name", userProfile.name)
+        put("major", userProfile.major)
+        put("university", userProfile.university)
+        put("nim", userProfile.nim)
+        put("semester", userProfile.semester)
+        put("isActive", userProfile.isActive)
+        put("email", userProfile.email)
+        put("avatarUrl", userProfile.avatarUrl)
+    }
+
+    private fun preferencesToJson(): JSONObject = JSONObject().apply {
+        put("deadlineReminder", appPreferences.deadlineReminder)
+        put("dailySummary", appPreferences.dailySummary)
+        put("reminderInterval", appPreferences.reminderInterval)
+        put("themeMode", appPreferences.themeMode.prefValue)
+        put("googleCalendarSynced", appPreferences.googleCalendarSynced)
     }
 
     private fun saveNotifications() {

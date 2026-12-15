@@ -694,7 +694,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="2dp"
-                            android:text="Tersambung ke Google Drive • Terakhir 2 jam lalu"
+                            android:text="Belum ada cadangan • Ketuk untuk mulai"
                             android:textColor="@color/text_muted"
                             android:textSize="12sp" />
                     </LinearLayout>

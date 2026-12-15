@@ -4,8 +4,10 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.util.TypedValue
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
@@ -17,14 +19,20 @@ import com.example.student_task_manager.data.TaskRepository
 import com.example.student_task_manager.databinding.ActivityPengaturanBinding
 import com.example.student_task_manager.model.AppThemeMode
 import com.example.student_task_manager.model.TaskStatus
+import com.example.student_task_manager.util.BackupStore
 import com.example.student_task_manager.util.ImageUploadHelper
 import com.example.student_task_manager.util.NavigationHelper
 import com.example.student_task_manager.util.PermissionHelper
 import com.example.student_task_manager.worker.ReminderScheduler
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class PengaturanActivity : AppCompatActivity() {
 
@@ -35,6 +43,8 @@ class PengaturanActivity : AppCompatActivity() {
     private var pendingAvatarFile: File? = null
     private var isUploadingAvatar = false
     private var loadedAvatarUrl: String? = null
+    private var isBackingUp = false
+    private var isRestoringBackup = false
 
     private val cameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -104,6 +114,31 @@ class PengaturanActivity : AppCompatActivity() {
 
     private val repoListener: () -> Unit = {
         renderSettings()
+    }
+
+    private val backupFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        if (BackupStore.isDriveUri(uri)) {
+            connectBackupFolder(uri)
+        } else {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Bukan Folder Google Drive")
+                .setMessage(
+                    "Folder yang dipilih bukan Google Drive, jadi cadangan hanya tersimpan di perangkat ini." +
+                        "\n\nUntuk menyimpan ke akun Google Anda, pilih Google Drive pada layar pemilih folder."
+                )
+                .setPositiveButton("Pilih Google Drive") { _, _ -> launchBackupFolderPicker() }
+                .setNegativeButton("Tetap pakai folder ini") { _, _ -> connectBackupFolder(uri) }
+                .show()
+        }
+    }
+
+    private val restoreBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) readAndConfirmRestore(uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -207,8 +242,7 @@ class PengaturanActivity : AppCompatActivity() {
         content.btnThemeSystem.setOnClickListener { selectTheme(AppThemeMode.SYSTEM) }
 
         content.rowBackupData.setOnClickListener {
-            content.tvBackupStatus.text = "Tersambung ke Google Drive • Baru saja dicadangkan"
-            Toast.makeText(this, "Data tugas berhasil dicadangkan ke Google Drive", Toast.LENGTH_SHORT).show()
+            showBackupDialog()
         }
 
         content.rowClearCompleted.setOnClickListener {
@@ -346,6 +380,268 @@ class PengaturanActivity : AppCompatActivity() {
         content.tvThemeSystemTitle.setTextColor(if (isSystem) activeBlue else primaryText)
         content.tvThemeSystemSub.text = if (isSystem) "Aktif" else "Otomatis"
         content.tvThemeSystemSub.setTextColor(if (isSystem) activeBlue else mutedText)
+
+        renderBackupStatus()
+    }
+
+    private fun showBackupDialog() {
+        val treeUri = BackupStore.getTreeUri(this)
+        val connected = treeUri != null
+        val providerLabel = BackupStore.getProviderLabel(this) ?: "Google Drive"
+
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        actions.add(
+            (if (connected) "Cadangkan sekarang ke $providerLabel" else "Hubungkan folder Google Drive") to {
+                if (connected) treeUri?.let { performBackup(it) } else launchBackupFolderPicker()
+            }
+        )
+        actions.add("Pulihkan dari file cadangan" to { launchRestoreFilePicker() })
+        if (connected) {
+            actions.add("Ganti folder cadangan" to { launchBackupFolderPicker() })
+            actions.add("Putuskan folder cadangan" to { confirmDisconnectBackupFolder() })
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Cadangkan & Pulihkan Data")
+            .setMessage(
+                if (connected) {
+                    "Cadangan berisi profil, preferensi, mata kuliah, dan seluruh tugas beserta subtugas. " +
+                        "File disimpan sebagai .json di $providerLabel."
+                } else {
+                    "Hubungkan folder Google Drive agar file cadangan .json tersimpan langsung di akun Google Anda. " +
+                        "Aplikasi hanya meminta akses ke folder yang Anda pilih."
+                }
+            )
+            .setView(container)
+            .setNegativeButton("Tutup", null)
+            .create()
+
+        actions.forEach { (label, action) ->
+            val row = TextView(this).apply {
+                text = label
+                textSize = 16f
+                setTextColor(ContextCompat.getColor(this@PengaturanActivity, R.color.text_primary))
+                setPadding(dp(24), dp(16), dp(24), dp(16))
+                isClickable = true
+                isFocusable = true
+                val ripple = TypedValue()
+                theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)
+                if (ripple.resourceId != 0) setBackgroundResource(ripple.resourceId)
+                setOnClickListener {
+                    dialog.dismiss()
+                    action()
+                }
+            }
+            container.addView(row)
+        }
+
+        dialog.show()
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun launchBackupFolderPicker() {
+        if (isBackingUp || isRestoringBackup) return
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Pilih Folder Google Drive")
+            .setMessage(
+                "Pada layar berikutnya:\n\n" +
+                    "1. Ketuk menu \u2630 lalu pilih Google Drive.\n" +
+                    "2. Buka folder tujuan, misalnya TugasKuliah.\n" +
+                    "3. Ketuk \"Gunakan folder ini\" / \"Izinkan\".\n\n" +
+                    "Setelah terhubung, pencadangan berikutnya cukup satu ketuk."
+            )
+            .setPositiveButton("Lanjut") { _, _ ->
+                runCatching { backupFolderLauncher.launch(null) }
+                    .onFailure {
+                        Toast.makeText(
+                            this,
+                            "Pemilih folder tidak tersedia. Pastikan aplikasi Google Drive terpasang.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun connectBackupFolder(uri: Uri) {
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching { contentResolver.takePersistableUriPermission(uri, flags) }
+        val label = BackupStore.providerLabel(this, uri)
+        BackupStore.saveTreeUri(this, uri, label)
+        renderBackupStatus()
+        Toast.makeText(this, "Folder cadangan terhubung: $label", Toast.LENGTH_SHORT).show()
+        performBackup(uri)
+    }
+
+    private fun performBackup(treeUri: Uri) {
+        if (isBackingUp || isRestoringBackup) return
+        isBackingUp = true
+        val content = binding.contentPengaturan
+        content.tvBackupStatus.text = "Sedang mencadangkan..."
+
+        val json = TaskRepository.buildBackupJson()
+        val appContext = applicationContext
+
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { BackupStore.writeBackup(appContext, treeUri, json) }
+            }
+            isBackingUp = false
+            renderBackupStatus()
+
+            result.onSuccess { info ->
+                Toast.makeText(
+                    this@PengaturanActivity,
+                    "Cadangan tersimpan di ${info.providerLabel}: ${info.name} (${formatFileSize(info.sizeBytes)})",
+                    Toast.LENGTH_LONG
+                ).show()
+            }.onFailure { error ->
+                Toast.makeText(
+                    this@PengaturanActivity,
+                    "Gagal mencadangkan: ${error.message ?: "terjadi kesalahan"}",
+                    Toast.LENGTH_LONG
+                ).show()
+                if (error is SecurityException) {
+                    BackupStore.clearTreeUri(this@PengaturanActivity)
+                    renderBackupStatus()
+                }
+            }
+        }
+    }
+
+    private fun launchRestoreFilePicker() {
+        if (isBackingUp || isRestoringBackup) return
+        runCatching {
+            restoreBackupLauncher.launch(
+                arrayOf("application/json", "application/octet-stream", "text/plain")
+            )
+        }.onFailure {
+            Toast.makeText(
+                this,
+                "Tidak ada aplikasi file picker untuk membuka file cadangan.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun readAndConfirmRestore(uri: Uri) {
+        lifecycleScope.launch {
+            val readResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val name = BackupStore.displayName(this@PengaturanActivity, uri)
+                    val text = BackupStore.readText(this@PengaturanActivity, uri)
+                    name to text
+                }
+            }
+            readResult.onSuccess { (name, text) ->
+                val username = TaskRepository.getUserProfile().username
+                MaterialAlertDialogBuilder(this@PengaturanActivity)
+                    .setTitle("Pulihkan Data dari Cadangan?")
+                    .setMessage(
+                        "File: $name\nAkun: $username\n\n" +
+                            "Tugas yang belum ada akan ditambahkan dan tugas yang sudah ada akan diperbarui. " +
+                            "Foto/berkas lampiran tidak ikut karena file cadangan hanya berisi data teks."
+                    )
+                    .setPositiveButton("Pulihkan") { _, _ -> performRestore(text) }
+                    .setNegativeButton("Batal", null)
+                    .show()
+            }.onFailure { error ->
+                Toast.makeText(
+                    this@PengaturanActivity,
+                    "Gagal membaca cadangan: ${error.message ?: "file tidak valid"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun performRestore(json: String) {
+        if (isRestoringBackup) return
+        isRestoringBackup = true
+        val content = binding.contentPengaturan
+        content.tvBackupStatus.text = "Sedang memulihkan cadangan..."
+
+        TaskRepository.restoreBackup(json) { result ->
+            isRestoringBackup = false
+            renderBackupStatus()
+            result.onSuccess { summary ->
+                val details = buildList {
+                    add("${summary.tasksCreated} tugas baru")
+                    add("${summary.tasksUpdated} tugas diperbarui")
+                    if (summary.subTasksRestored > 0) add("${summary.subTasksRestored} subtugas")
+                }.joinToString(", ")
+
+                Toast.makeText(
+                    this,
+                    "Pemulihan selesai: $details",
+                    Toast.LENGTH_LONG
+                ).show()
+
+                if (summary.attachmentsSkipped > 0) {
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle("Catatan Pemulihan")
+                        .setMessage(
+                            "${summary.attachmentsSkipped} foto/berkas lampiran tidak ikut dipulihkan karena " +
+                                "file cadangan hanya menyimpan data teks. Silakan unggah ulang foto pada tugas terkait."
+                        )
+                        .setPositiveButton("Mengerti", null)
+                        .show()
+                }
+
+                TaskRepository.syncFromServer { renderSettings() }
+                renderSettings()
+            }.onFailure { error ->
+                Toast.makeText(
+                    this,
+                    "Gagal memulihkan cadangan: ${error.message ?: "terjadi kesalahan"}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun confirmDisconnectBackupFolder() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Putuskan Folder Cadangan?")
+            .setMessage(
+                "Aplikasi akan berhenti menyimpan cadangan otomatis ke folder ini. " +
+                    "File cadangan yang sudah ada di Google Drive tidak dihapus."
+            )
+            .setPositiveButton("Putuskan") { _, _ ->
+                BackupStore.clearTreeUri(this)
+                renderBackupStatus()
+                Toast.makeText(this, "Folder cadangan diputuskan", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun renderBackupStatus() {
+        val content = binding.contentPengaturan
+        val last = BackupStore.lastBackup(this)
+        val connected = BackupStore.getTreeUri(this) != null
+
+        content.tvBackupStatus.text = when {
+            last != null -> {
+                val time = SimpleDateFormat("d MMM yyyy HH:mm", Locale("id", "ID"))
+                    .format(Date(last.epochMillis))
+                "Tersimpan di ${last.providerLabel} • $time • ${formatFileSize(last.sizeBytes)}"
+            }
+            connected -> "Folder ${BackupStore.getProviderLabel(this) ?: "cadangan"} terhubung • Belum ada cadangan"
+            else -> "Belum ada cadangan • Ketuk untuk mulai"
+        }
+    }
+
+    private fun formatFileSize(bytes: Long): String = when {
+        bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+        else -> "$bytes B"
     }
 
     private fun renderAvatar(avatarUrl: String) {
