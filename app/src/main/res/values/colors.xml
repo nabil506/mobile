@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+
+    <!-- Brand & Primary -->
+    <color name="primary_blue">#2563EB</color>
+    <color name="primary_blue_dark">#1D4ED8</color>
+    <color name="primary_blue_soft">#DBEAFE</color>
+    <color name="primary_blue_tint">#EFF6FF</color>
+    <color name="indigo_accent">#4F46E5</color>
+    <color name="indigo_soft">#EEF2FF</color>
+
+    <!-- Surfaces & Backgrounds -->
+    <color name="bg_screen">#F6F8FC</color>
+    <color name="bg_card">#FFFFFF</color>
+    <color name="bg_card_subtle">#F1F5F9</color>
+    <color name="bg_input">#FFFFFF</color>
+    <color name="bg_nav_bar">#FFFFFF</color>
+    <color name="border_subtle">#E2E8F0</color>
+    <color name="divider_color">#EDF2F7</color>
+
+    <!-- Typography -->
+    <color name="text_primary">#0F172A</color>
+    <color name="text_secondary">#475569</color>
+    <color name="text_muted">#64748B</color>
+    <color name="text_hint">#94A3B8</color>
+
+    <!-- Semantic Status & Priority -->
+    <color name="danger_red">#DC2626</color>
+    <color name="danger_red_soft">#FEE2E2</color>
+    <color name="danger_red_border">#FCA5A5</color>
+
+    <color name="warning_amber">#D97706</color>
+    <color name="warning_amber_dot">#F59E0B</color>
+    <color name="warning_amber_soft">#FEF3C7</color>
+
+    <color name="success_green">#059669</color>
+    <color name="success_green_dark">#065F46</color>
+    <color name="success_green_mint">#34D399</color>
+    <color name="success_green_soft">#D1FAE5</color>
+
+    <color name="status_in_progress_bg">#DBEAFE</color>
+    <color name="status_in_progress_text">#1D4ED8</color>
+    <color name="status_not_started_bg">#E2E8F0</color>
+    <color name="status_not_started_text">#475569</color>
+
+    <color name="calendar_sunday">#DC2626</color>
+    <color name="calendar_other_month">#CBD5E1</color>
+    <color name="nav_inactive">#64748B</color>
+    <color name="progress_track">#E2E8F0</color>
+</resources>
