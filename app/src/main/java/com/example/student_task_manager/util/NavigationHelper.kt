@@ -1,12 +1,17 @@
 package com.example.student_task_manager.util
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.view.View
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.example.student_task_manager.BerandaActivity
@@ -155,6 +160,48 @@ object NavigationHelper {
             .setMessage(message)
             .setPositiveButton("Tutup", null)
             .show()
+    }
+
+    fun hasLocalNetworkPermission(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN) return true
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_LOCAL_NETWORK
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    /**
+     * Registers a reusable runtime permission gate for Android 17+ local network access.
+     */
+    fun registerLocalNetworkGate(
+        activity: AppCompatActivity
+    ): ((() -> Unit) -> Unit) {
+        var pendingAction: (() -> Unit)? = null
+        val launcher = activity.registerForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            val action = pendingAction
+            pendingAction = null
+            if (granted) {
+                action?.invoke()
+            } else {
+                Toast.makeText(
+                    activity,
+                    "Izin akses jaringan lokal diperlukan untuk terhubung ke server API lokal.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+        return { action ->
+            if (hasLocalNetworkPermission(activity)) {
+                action()
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) {
+                pendingAction = action
+                launcher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+            } else {
+                action()
+            }
+        }
     }
 
     @Suppress("DEPRECATION")

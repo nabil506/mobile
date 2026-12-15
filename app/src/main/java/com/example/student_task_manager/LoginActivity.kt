@@ -15,6 +15,7 @@ class LoginActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityLoginBinding
     private var passwordVisible = false
+    private val runWithLocalNetwork = NavigationHelper.registerLocalNetworkGate(this)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         TaskRepository.init(applicationContext)
@@ -27,6 +28,9 @@ class LoginActivity : AppCompatActivity() {
 
         NavigationHelper.applySystemBarInsets(binding.rootLogin)
         setupListeners()
+        if (!NavigationHelper.hasLocalNetworkPermission(this)) {
+            runWithLocalNetwork { }
+        }
     }
 
     private fun setupListeners() {
@@ -76,6 +80,12 @@ class LoginActivity : AppCompatActivity() {
             return
         }
 
+        runWithLocalNetwork {
+            performLogin(username, password)
+        }
+    }
+
+    private fun performLogin(username: String, password: String) {
         binding.btnLogin.isEnabled = false
         binding.btnLogin.text = "Memproses..."
 

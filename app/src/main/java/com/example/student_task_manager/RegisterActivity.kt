@@ -19,6 +19,7 @@ class RegisterActivity : AppCompatActivity() {
     private lateinit var binding: ActivityRegisterBinding
     private var passwordVisible = false
     private var confirmPasswordVisible = false
+    private val runWithLocalNetwork = NavigationHelper.registerLocalNetworkGate(this)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         TaskRepository.init(applicationContext)
@@ -105,9 +106,6 @@ class RegisterActivity : AppCompatActivity() {
             return
         }
 
-        binding.btnRegister.isEnabled = false
-        binding.btnRegister.text = "Mendaftar..."
-
         val request = RegisterRequest(
             username = username,
             nama_lengkap = fullName,
@@ -117,6 +115,15 @@ class RegisterActivity : AppCompatActivity() {
             program_studi = major,
             semester_saat_ini = semester
         )
+
+        runWithLocalNetwork {
+            performRegister(request)
+        }
+    }
+
+    private fun performRegister(request: RegisterRequest) {
+        binding.btnRegister.isEnabled = false
+        binding.btnRegister.text = "Mendaftar..."
 
         TaskRepository.register(request) { result ->
             result.onSuccess {

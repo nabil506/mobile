@@ -1,0 +1,14 @@
+[33m341bfd9[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmain[m[33m, [m[1;31morigin/Riyan[m[33m)[m HEAD@{0}: pull origin Riyan: Fast-forward
+[33m568293d[m[33m ([m[1;31morigin/main[m[33m)[m HEAD@{1}: reset: moving to 568293d
+[33m13bca2e[m HEAD@{2}: pull origin Riyan: Fast-forward
+[33m568293d[m[33m ([m[1;31morigin/main[m[33m)[m HEAD@{3}: reset: moving to 568293d
+[33m3553b95[m HEAD@{4}: pull origin Riyan: Fast-forward
+[33m568293d[m[33m ([m[1;31morigin/main[m[33m)[m HEAD@{5}: reset: moving to 568293d
+[33mf91f473[m HEAD@{6}: reset: moving to HEAD@{1}
+[33mf91f473[m HEAD@{7}: reset: moving to HEAD@{0}
+[33mf91f473[m HEAD@{8}: pull origin Riyan: Fast-forward
+[33m568293d[m[33m ([m[1;31morigin/main[m[33m)[m HEAD@{9}: commit: Add complete README for REST API and database setup
+[33m7acbbfb[m HEAD@{10}: commit: Add complete README for REST API and database setup
+[33m970c470[m HEAD@{11}: commit: Add complete README for REST API and database setup
+[33mf4dfb61[m HEAD@{12}: commit: second commit
+[33m7ed5006[m HEAD@{13}: commit (initial): first commit

@@ -29,6 +29,7 @@ import java.time.temporal.ChronoUnit
 class BerandaActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityBerandaBinding
+    private val runWithLocalNetwork = NavigationHelper.registerLocalNetworkGate(this)
 
     private val repoListener: () -> Unit = {
         renderDashboard()
@@ -74,6 +75,9 @@ class BerandaActivity : AppCompatActivity() {
 
         TaskRepository.addListener(repoListener)
         renderDashboard()
+        if (!NavigationHelper.hasLocalNetworkPermission(this)) {
+            runWithLocalNetwork { TaskRepository.syncFromServer() }
+        }
     }
 
     override fun onResume() {
