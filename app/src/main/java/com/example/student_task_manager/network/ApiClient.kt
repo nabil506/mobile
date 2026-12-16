@@ -1,7 +1,7 @@
 package com.example.student_task_manager.network
 
 import com.example.student_task_manager.BuildConfig
-import okhttp3.Interceptor
+import com.example.student_task_manager.fitur.Token
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
@@ -10,20 +10,12 @@ import java.util.concurrent.TimeUnit
 
 object ApiClient {
 
-    @Volatile
-    var authToken: String? = null
-
-    private val authInterceptor = Interceptor { chain ->
-        val original = chain.request()
-        val builder = original.newBuilder()
-            .header("X-API-Key", BuildConfig.API_KEY)
-            .header("Accept", "application/json")
-        val token = authToken
-        if (!token.isNullOrBlank()) {
-            builder.header("Authorization", "Bearer $token")
+    /** Diteruskan ke `Token.authToken` agar token hanya dikelola di satu tempat (`fitur/Token.kt`). */
+    var authToken: String?
+        get() = Token.authToken
+        set(value) {
+            Token.authToken = value
         }
-        chain.proceed(builder.build())
-    }
 
     private val loggingInterceptor = HttpLoggingInterceptor().apply {
         level = if (BuildConfig.DEBUG) {
@@ -35,7 +27,7 @@ object ApiClient {
 
     private val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .addInterceptor(authInterceptor)
+            .addInterceptor(Token.authInterceptor)
             .addInterceptor(loggingInterceptor)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)

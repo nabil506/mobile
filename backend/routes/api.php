@@ -11,12 +11,14 @@ require_once __DIR__ . '/../core/Route.php';
 require_once __DIR__ . '/../controllers/TaskController.php';
 require_once __DIR__ . '/../controllers/MetaController.php';
 require_once __DIR__ . '/../controllers/AuthController.php';
+require_once __DIR__ . '/../controllers/RegisterController.php';
 require_once __DIR__ . '/../controllers/NotificationController.php';
 
 use app\core\Route;
 use app\controllers\TaskController;
 use app\controllers\MetaController;
 use app\controllers\AuthController;
+use app\controllers\RegisterController;
 use app\controllers\NotificationController;
 
 // Health & Bootstrap
@@ -26,7 +28,8 @@ Route::get('/bootstrap', MetaController::class, 'getBootstrapData');
 
 // Auth
 Route::post('/auth/login', AuthController::class, 'login');
-Route::post('/auth/register', AuthController::class, 'register');
+Route::post('/register.php', RegisterController::class, 'register');
+Route::post('/auth/register', RegisterController::class, 'register');
 Route::get('/auth/me', AuthController::class, 'me');
 Route::post('/auth/logout', AuthController::class, 'logout');
 

@@ -23,7 +23,7 @@ interface TaskApiService {
         @Body body: LoginRequest
     ): Response<AuthResponse>
 
-    @POST("auth/register")
+    @POST("register.php")
     suspend fun register(
         @Body body: RegisterRequest
     ): Response<AuthResponse>

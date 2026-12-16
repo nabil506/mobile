@@ -12,132 +12,80 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
+/**
+ * Helper izin jaringan lokal (Android 17+) dan pembuka halaman Pengaturan sistem.
+ * (Izin kamera ada di `fitur/Kamera.kt`, izin notifikasi ada di `fitur/Notifikasi.kt`.)
+ */
 object PermissionHelper {
 
-    fun hasCameraPermission(activity: AppCompatActivity): Boolean {
+    fun hasLocalNetworkPermission(activity: AppCompatActivity): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN) return true
         return ContextCompat.checkSelfPermission(
             activity,
-            Manifest.permission.CAMERA
+            Manifest.permission.ACCESS_LOCAL_NETWORK
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun hasNotificationPermission(activity: AppCompatActivity): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
-        return ContextCompat.checkSelfPermission(
-            activity,
-            Manifest.permission.POST_NOTIFICATIONS
-        ) == PackageManager.PERMISSION_GRANTED
-    }
-
-    fun requestCameraWithRationale(
+    fun requestLocalNetworkWithRationale(
         activity: AppCompatActivity,
         launcher: ActivityResultLauncher<String>,
         onAlreadyGranted: () -> Unit,
         onCancelled: (() -> Unit)? = null
     ) {
-        if (hasCameraPermission(activity)) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN || hasLocalNetworkPermission(activity)) {
             onAlreadyGranted()
             return
         }
 
-        // Tugas Pertemuan 12: izin diminta SAAT fitur dipakai, didahului dialog
-        // alasan — bukan langsung dialog sistem. Berlaku juga pada permintaan pertama.
         MaterialAlertDialogBuilder(activity)
-            .setTitle("Izin Kamera Diperlukan")
+            .setTitle("Izin Jaringan Lokal Diperlukan")
             .setMessage(
-                "Kamera digunakan untuk memfoto catatan kuliah, papan tulis, atau bukti tugas " +
-                    "agar langsung terlampir pada tugas ini. Kamu tetap dapat menggunakan Galeri atau " +
-                    "fitur lain bila izin ditolak."
+                "Android 17 membatasi koneksi ke server lokal (seperti 10.0.2.2 atau IP Wi-Fi lokal) " +
+                    "secara default. Izinkan akses jaringan lokal agar aplikasi dapat terhubung ke server API."
             )
-            .setPositiveButton("Izinkan Kamera") { _, _ ->
-                launcher.launch(Manifest.permission.CAMERA)
+            .setPositiveButton("Izinkan") { _, _ ->
+                launcher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
             }
-            .setNegativeButton("Nanti") { _, _ ->
+            .setNegativeButton("Batal") { _, _ ->
+                onCancelled?.invoke()
+            }
+            .setOnCancelListener {
                 onCancelled?.invoke()
             }
             .show()
     }
 
-    fun handleCameraDenied(
+    fun handleLocalNetworkDenied(
         activity: AppCompatActivity,
-        onContinueWithoutCamera: (() -> Unit)? = null
+        onDismiss: (() -> Unit)? = null
     ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN) {
+            onDismiss?.invoke()
+            return
+        }
+
         val canAskAgain = ActivityCompat.shouldShowRequestPermissionRationale(
             activity,
-            Manifest.permission.CAMERA
+            Manifest.permission.ACCESS_LOCAL_NETWORK
         )
         val message = if (canAskAgain) {
-            "Izin kamera ditolak. Aplikasi tetap berjalan normal — kamu bisa memilih foto dari Galeri atau mengizinkan kamera nanti."
+            "Izin jaringan lokal ditolak. Tanpa izin ini, aplikasi tidak dapat menghubungi server API lokal."
         } else {
-            "Izin kamera ditolak permanen. Buka Pengaturan aplikasi untuk mengaktifkan akses Kamera, atau gunakan Galeri sebagai alternatif."
+            "Izin jaringan lokal ditolak permanen. Aktifkan izin melalui Pengaturan aplikasi agar aplikasi dapat terhubung ke server API."
         }
 
         MaterialAlertDialogBuilder(activity)
-            .setTitle("Akses Kamera Tidak Aktif")
+            .setTitle("Akses Jaringan Lokal Ditolak")
             .setMessage(message)
             .setPositiveButton("Buka Pengaturan") { _, _ ->
                 openAppSettings(activity)
+                onDismiss?.invoke()
             }
-            .setNegativeButton("Lanjutkan Tanpa Kamera") { _, _ ->
-                onContinueWithoutCamera?.invoke()
+            .setNegativeButton("Tutup") { _, _ ->
+                onDismiss?.invoke()
             }
-            .show()
-    }
-
-    fun requestNotificationWithRationale(
-        activity: AppCompatActivity,
-        launcher: ActivityResultLauncher<String>,
-        onAlreadyGranted: () -> Unit,
-        onContinueWithoutPermission: (() -> Unit)? = null
-    ) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || hasNotificationPermission(activity)) {
-            onAlreadyGranted()
-            return
-        }
-
-        // Sama seperti kamera: dialog alasan selalu tampil sebelum dialog sistem.
-        MaterialAlertDialogBuilder(activity)
-            .setTitle("Izin Notifikasi Diperlukan")
-            .setMessage(
-                "Notifikasi dipakai oleh pengingat latar belakang (WorkManager) untuk mengingatkan " +
-                    "tenggat waktu tugas kuliahmu tepat waktu. Jika ditolak, data tugas tetap tersimpan normal."
-            )
-            .setPositiveButton("Izinkan Notifikasi") { _, _ ->
-                launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            .setNegativeButton("Tetap Lanjut") { _, _ ->
-                onContinueWithoutPermission?.invoke()
-            }
-            .show()
-    }
-
-    fun handleNotificationDenied(
-        activity: AppCompatActivity,
-        onContinueWithoutPermission: (() -> Unit)? = null
-    ) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            onContinueWithoutPermission?.invoke()
-            return
-        }
-
-        val canAskAgain = ActivityCompat.shouldShowRequestPermissionRationale(
-            activity,
-            Manifest.permission.POST_NOTIFICATIONS
-        )
-        val message = if (canAskAgain) {
-            "Izin notifikasi ditolak. Pengingat tetap disimpan ke server dan riwayat notifikasi bisa dilihat di ikon lonceng."
-        } else {
-            "Izin notifikasi dimatikan di sistem. Aktifkan melalui Pengaturan agar notifikasi pengingat deadline dapat muncul."
-        }
-
-        MaterialAlertDialogBuilder(activity)
-            .setTitle("Notifikasi Belum Diizinkan")
-            .setMessage(message)
-            .setPositiveButton("Buka Pengaturan") { _, _ ->
-                openNotificationSettings(activity)
-            }
-            .setNegativeButton("Lanjutkan") { _, _ ->
-                onContinueWithoutPermission?.invoke()
+            .setOnCancelListener {
+                onDismiss?.invoke()
             }
             .show()
     }

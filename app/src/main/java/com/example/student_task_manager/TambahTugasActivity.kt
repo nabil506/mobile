@@ -10,13 +10,13 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.example.student_task_manager.data.TaskRepository
 import com.example.student_task_manager.databinding.ActivityAddEditTaskBinding
+import com.example.student_task_manager.fitur.Notifikasi
 import com.example.student_task_manager.model.CourseOption
 import com.example.student_task_manager.model.TaskItem
 import com.example.student_task_manager.model.TaskPriority
 import com.example.student_task_manager.model.TaskStatus
 import com.example.student_task_manager.util.DateFormatterHelper
 import com.example.student_task_manager.util.NavigationHelper
-import com.example.student_task_manager.util.PermissionHelper
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.time.LocalDate
 
@@ -42,7 +42,7 @@ class TambahTugasActivity : AppCompatActivity() {
         if (granted) {
             if (shouldContinueSave) saveTask()
         } else {
-            PermissionHelper.handleNotificationDenied(this) {
+            Notifikasi.handleNotificationDenied(this) {
                 if (shouldContinueSave) saveTask()
             }
         }
@@ -128,9 +128,9 @@ class TambahTugasActivity : AppCompatActivity() {
 
         binding.switchReminder.setOnCheckedChangeListener { _, isChecked ->
             if (initializingReminderSwitch) return@setOnCheckedChangeListener
-            if (isChecked && !PermissionHelper.hasNotificationPermission(this)) {
+            if (isChecked && !Notifikasi.hasNotificationPermission(this)) {
                 askedNotificationInSession = true
-                PermissionHelper.requestNotificationWithRationale(
+                Notifikasi.requestNotificationWithRationale(
                     activity = this,
                     launcher = notificationPermissionLauncher,
                     onAlreadyGranted = {}
@@ -146,12 +146,12 @@ class TambahTugasActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             if (binding.switchReminder.isChecked &&
-                !PermissionHelper.hasNotificationPermission(this) &&
+                !Notifikasi.hasNotificationPermission(this) &&
                 !askedNotificationInSession
             ) {
                 askedNotificationInSession = true
                 pendingSaveAfterPermission = true
-                PermissionHelper.requestNotificationWithRationale(
+                Notifikasi.requestNotificationWithRationale(
                     activity = this,
                     launcher = notificationPermissionLauncher,
                     onAlreadyGranted = {

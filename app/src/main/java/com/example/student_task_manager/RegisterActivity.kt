@@ -8,21 +8,39 @@ import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import com.example.student_task_manager.data.TaskRepository
 import com.example.student_task_manager.databinding.ActivityRegisterBinding
+import com.example.student_task_manager.fitur.Login
+import com.example.student_task_manager.fitur.Memory
 import com.example.student_task_manager.network.RegisterRequest
 import com.example.student_task_manager.util.NavigationHelper
+import com.example.student_task_manager.util.PermissionHelper
 
 class RegisterActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityRegisterBinding
     private var passwordVisible = false
     private var confirmPasswordVisible = false
+    private var pendingRegisterRequest: RegisterRequest? = null
+
+    private val localNetworkPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val request = pendingRegisterRequest
+        pendingRegisterRequest = null
+        if (granted) {
+            if (request != null) {
+                performRegister(request)
+            }
+        } else {
+            PermissionHelper.handleLocalNetworkDenied(this)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        TaskRepository.init(applicationContext)
-        NavigationHelper.applySavedTheme(TaskRepository.getAppPreferences().themeMode)
+        Memory.init(applicationContext)
+        NavigationHelper.applySavedTheme(Memory.getAppPreferences().themeMode)
 
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -105,9 +123,6 @@ class RegisterActivity : AppCompatActivity() {
             return
         }
 
-        binding.btnRegister.isEnabled = false
-        binding.btnRegister.text = "Mendaftar..."
-
         val request = RegisterRequest(
             username = username,
             nama_lengkap = fullName,
@@ -118,7 +133,25 @@ class RegisterActivity : AppCompatActivity() {
             semester_saat_ini = semester
         )
 
-        TaskRepository.register(request) { result ->
+        pendingRegisterRequest = request
+        PermissionHelper.requestLocalNetworkWithRationale(
+            activity = this,
+            launcher = localNetworkPermissionLauncher,
+            onAlreadyGranted = {
+                pendingRegisterRequest = null
+                performRegister(request)
+            },
+            onCancelled = {
+                pendingRegisterRequest = null
+            }
+        )
+    }
+
+    private fun performRegister(request: RegisterRequest) {
+        binding.btnRegister.isEnabled = false
+        binding.btnRegister.text = "Mendaftar..."
+
+        Login.register(request) { result ->
             result.onSuccess {
                 Toast.makeText(this, "Akun berhasil dibuat!", Toast.LENGTH_SHORT).show()
                 NavigationHelper.openBerandaFresh(this)

@@ -10,6 +10,7 @@ import android.text.style.StyleSpan
 import android.view.View
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.example.student_task_manager.data.TaskRepository
@@ -21,6 +22,7 @@ import com.example.student_task_manager.model.TaskPriority
 import com.example.student_task_manager.model.TaskStatus
 import com.example.student_task_manager.util.DateFormatterHelper
 import com.example.student_task_manager.util.NavigationHelper
+import com.example.student_task_manager.util.PermissionHelper
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.time.LocalDate
@@ -29,6 +31,17 @@ import java.time.temporal.ChronoUnit
 class BerandaActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityBerandaBinding
+    private var localNetworkPrompted = false
+
+    private val localNetworkPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            TaskRepository.syncFromServer()
+        } else {
+            PermissionHelper.handleLocalNetworkDenied(this)
+        }
+    }
 
     private val repoListener: () -> Unit = {
         renderDashboard()
@@ -80,7 +93,16 @@ class BerandaActivity : AppCompatActivity() {
         super.onResume()
         findViewById<BottomNavigationView>(R.id.bottomNavigation).selectedItemId = R.id.nav_beranda
         renderDashboard()
-        TaskRepository.syncFromServer()
+        if (PermissionHelper.hasLocalNetworkPermission(this)) {
+            TaskRepository.syncFromServer()
+        } else if (!localNetworkPrompted) {
+            localNetworkPrompted = true
+            PermissionHelper.requestLocalNetworkWithRationale(
+                activity = this,
+                launcher = localNetworkPermissionLauncher,
+                onAlreadyGranted = { TaskRepository.syncFromServer() }
+            )
+        }
     }
 
     override fun onDestroy() {

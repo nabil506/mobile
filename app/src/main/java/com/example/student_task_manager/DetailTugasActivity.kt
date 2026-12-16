@@ -23,16 +23,16 @@ import com.example.student_task_manager.data.TaskRepository
 import com.example.student_task_manager.databinding.ActivityTaskDetailBinding
 import com.example.student_task_manager.databinding.ItemPhotoAttachmentBinding
 import com.example.student_task_manager.databinding.ItemSubtaskBinding
+import com.example.student_task_manager.fitur.Kamera
+import com.example.student_task_manager.fitur.Notifikasi
+import com.example.student_task_manager.fitur.Reminder
 import com.example.student_task_manager.model.TaskAttachment
 import com.example.student_task_manager.model.TaskItem
 import com.example.student_task_manager.model.TaskPriority
 import com.example.student_task_manager.model.TaskStatus
 import com.example.student_task_manager.network.reminderIntervalLabelFromMinutes
 import com.example.student_task_manager.util.DateFormatterHelper
-import com.example.student_task_manager.util.ImageUploadHelper
 import com.example.student_task_manager.util.NavigationHelper
-import com.example.student_task_manager.util.PermissionHelper
-import com.example.student_task_manager.worker.ReminderScheduler
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.launch
 import java.io.File
@@ -52,7 +52,7 @@ class DetailTugasActivity : AppCompatActivity() {
         if (granted) {
             launchCamera()
         } else {
-            PermissionHelper.handleCameraDenied(this)
+            Kamera.handleCameraDenied(this)
         }
     }
 
@@ -101,7 +101,7 @@ class DetailTugasActivity : AppCompatActivity() {
         if (granted) {
             triggerTaskReminderTest(logOnlyNotice = false)
         } else {
-            PermissionHelper.handleNotificationDenied(this) {
+            Notifikasi.handleNotificationDenied(this) {
                 triggerTaskReminderTest(logOnlyNotice = true)
             }
         }
@@ -211,7 +211,7 @@ class DetailTugasActivity : AppCompatActivity() {
         }
 
         binding.btnTriggerTaskReminder.setOnClickListener {
-            PermissionHelper.requestNotificationWithRationale(
+            Notifikasi.requestNotificationWithRationale(
                 activity = this,
                 launcher = notificationPermissionLauncher,
                 onAlreadyGranted = { triggerTaskReminderTest(logOnlyNotice = false) },
@@ -343,7 +343,7 @@ class DetailTugasActivity : AppCompatActivity() {
             .setTitle("Lampirkan Foto Tugas")
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> PermissionHelper.requestCameraWithRationale(
+                    0 -> Kamera.requestCameraWithRationale(
                         activity = this,
                         launcher = cameraPermissionLauncher,
                         onAlreadyGranted = { launchCamera() }
@@ -360,7 +360,7 @@ class DetailTugasActivity : AppCompatActivity() {
         // perangkat/emulator hasilnya null walau aplikasi kamera tersedia.
         // Coba buka langsung, lalu tangani ActivityNotFoundException.
         runCatching {
-            val (uri, file) = ImageUploadHelper.createCameraPhotoUri(this)
+            val (uri, file) = Kamera.createCameraPhotoUri(this)
             pendingCameraUri = uri
             pendingCameraFile = file
             takePictureLauncher.launch(uri)
@@ -417,13 +417,13 @@ class DetailTugasActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             val compressedResult = runCatching {
-                ImageUploadHelper.compressUriToJpegFile(this@DetailTugasActivity, uri)
+                Kamera.compressUriToJpegFile(this@DetailTugasActivity, uri)
             }
             pendingCameraFile?.delete()
             pendingCameraFile = null
 
             compressedResult.onSuccess { compressedFile ->
-                TaskRepository.uploadTaskAttachment(taskId, compressedFile, displayName) { uploadResult ->
+                Kamera.uploadTaskAttachment(taskId, compressedFile, displayName) { uploadResult ->
                     isUploadingPhoto = false
                     binding.btnAddPhotoAttachment.text = "+ Foto"
                     binding.btnAddPhotoAttachment.isEnabled = true
@@ -483,7 +483,7 @@ class DetailTugasActivity : AppCompatActivity() {
             itemBinding.tvPhotoAttachmentMeta.text = "$sizeKb • Ketuk untuk pratinjau"
 
             lifecycleScope.launch {
-                val bmp = ImageUploadHelper.loadImageBitmapFromServer(att.urlOrPath)
+                val bmp = Kamera.loadImageBitmapFromServer(att.urlOrPath)
                 if (bmp != null) {
                     itemBinding.imgAttachmentThumb.setImageBitmap(bmp)
                 }
@@ -525,7 +525,7 @@ class DetailTugasActivity : AppCompatActivity() {
             setImageResource(R.drawable.ic_attach)
         }
         lifecycleScope.launch {
-            val bmp = ImageUploadHelper.loadImageBitmapFromServer(att.urlOrPath)
+            val bmp = Kamera.loadImageBitmapFromServer(att.urlOrPath)
             if (bmp != null) {
                 imageView.setImageBitmap(bmp)
             }
@@ -577,7 +577,7 @@ class DetailTugasActivity : AppCompatActivity() {
     }
 
     private fun triggerTaskReminderTest(logOnlyNotice: Boolean) {
-        ReminderScheduler.scheduleInstantTestReminder(this, taskId)
+        Reminder.scheduleInstantTestReminder(this, taskId)
         val msg = if (logOnlyNotice) {
             "WorkManager berjalan & mencatat pengingat ke server (izin notifikasi perangkat nonaktif)"
         } else {

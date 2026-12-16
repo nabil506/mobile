@@ -17,13 +17,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.example.student_task_manager.data.TaskRepository
 import com.example.student_task_manager.databinding.ActivityPengaturanBinding
+import com.example.student_task_manager.fitur.Kamera
+import com.example.student_task_manager.fitur.Login
+import com.example.student_task_manager.fitur.Memory
+import com.example.student_task_manager.fitur.Notifikasi
+import com.example.student_task_manager.fitur.Reminder
 import com.example.student_task_manager.model.AppThemeMode
 import com.example.student_task_manager.model.TaskStatus
-import com.example.student_task_manager.util.BackupStore
-import com.example.student_task_manager.util.ImageUploadHelper
 import com.example.student_task_manager.util.NavigationHelper
-import com.example.student_task_manager.util.PermissionHelper
-import com.example.student_task_manager.worker.ReminderScheduler
 import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
@@ -52,7 +53,7 @@ class PengaturanActivity : AppCompatActivity() {
         if (granted) {
             launchAvatarCamera()
         } else {
-            PermissionHelper.handleCameraDenied(this)
+            Kamera.handleCameraDenied(this)
         }
     }
 
@@ -100,11 +101,11 @@ class PengaturanActivity : AppCompatActivity() {
             if (runTest) {
                 triggerInstantReminderTest(logOnlyNotice = false)
             } else {
-                ReminderScheduler.syncAll(this)
+                Reminder.syncAll(this)
                 Toast.makeText(this, "Izin notifikasi aktif • Pengingat dijadwalkan", Toast.LENGTH_SHORT).show()
             }
         } else {
-            PermissionHelper.handleNotificationDenied(this) {
+            Notifikasi.handleNotificationDenied(this) {
                 if (runTest) {
                     triggerInstantReminderTest(logOnlyNotice = true)
                 }
@@ -120,7 +121,7 @@ class PengaturanActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri == null) return@registerForActivityResult
-        if (BackupStore.isDriveUri(uri)) {
+        if (Memory.isDriveUri(uri)) {
             connectBackupFolder(uri)
         } else {
             MaterialAlertDialogBuilder(this)
@@ -178,9 +179,9 @@ class PengaturanActivity : AppCompatActivity() {
                     Toast.makeText(this, err.message ?: "Gagal menyimpan preferensi", Toast.LENGTH_SHORT).show()
                 }
             }
-            if (isChecked && !PermissionHelper.hasNotificationPermission(this)) {
+            if (isChecked && !Notifikasi.hasNotificationPermission(this)) {
                 pendingTestReminderAfterPermission = false
-                PermissionHelper.requestNotificationWithRationale(
+                Notifikasi.requestNotificationWithRationale(
                     activity = this,
                     launcher = notificationPermissionLauncher,
                     onAlreadyGranted = {}
@@ -196,9 +197,9 @@ class PengaturanActivity : AppCompatActivity() {
                     Toast.makeText(this, err.message ?: "Gagal menyimpan preferensi", Toast.LENGTH_SHORT).show()
                 }
             }
-            if (isChecked && !PermissionHelper.hasNotificationPermission(this)) {
+            if (isChecked && !Notifikasi.hasNotificationPermission(this)) {
                 pendingTestReminderAfterPermission = false
-                PermissionHelper.requestNotificationWithRationale(
+                Notifikasi.requestNotificationWithRationale(
                     activity = this,
                     launcher = notificationPermissionLauncher,
                     onAlreadyGranted = {}
@@ -223,7 +224,7 @@ class PengaturanActivity : AppCompatActivity() {
 
         content.rowTestReminder.setOnClickListener {
             pendingTestReminderAfterPermission = true
-            PermissionHelper.requestNotificationWithRationale(
+            Notifikasi.requestNotificationWithRationale(
                 activity = this,
                 launcher = notificationPermissionLauncher,
                 onAlreadyGranted = {
@@ -288,7 +289,7 @@ class PengaturanActivity : AppCompatActivity() {
                 .setTitle("Keluar dari Akun?")
                 .setMessage("Kamu akan keluar dari sesi akun ${TaskRepository.getUserProfile().name}.")
                 .setPositiveButton("Keluar") { _, _ ->
-                    TaskRepository.logout {
+                    Login.logout {
                         Toast.makeText(this, "Sesi akun berhasil dikeluarkan", Toast.LENGTH_SHORT).show()
                         NavigationHelper.openLoginFresh(this)
                     }
@@ -302,7 +303,7 @@ class PengaturanActivity : AppCompatActivity() {
     }
 
     private fun triggerInstantReminderTest(logOnlyNotice: Boolean) {
-        ReminderScheduler.scheduleInstantTestReminder(this, null)
+        Reminder.scheduleInstantTestReminder(this, null)
         val msg = if (logOnlyNotice) {
             "WorkManager berjalan & mencatat notifikasi ke server (izin notifikasi perangkat nonaktif)"
         } else {
@@ -385,9 +386,9 @@ class PengaturanActivity : AppCompatActivity() {
     }
 
     private fun showBackupDialog() {
-        val treeUri = BackupStore.getTreeUri(this)
+        val treeUri = Memory.getBackupTreeUri(this)
         val connected = treeUri != null
-        val providerLabel = BackupStore.getProviderLabel(this) ?: "Google Drive"
+        val providerLabel = Memory.getBackupProviderLabel(this) ?: "Google Drive"
 
         val actions = mutableListOf<Pair<String, () -> Unit>>()
         actions.add(
@@ -472,8 +473,8 @@ class PengaturanActivity : AppCompatActivity() {
     private fun connectBackupFolder(uri: Uri) {
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         runCatching { contentResolver.takePersistableUriPermission(uri, flags) }
-        val label = BackupStore.providerLabel(this, uri)
-        BackupStore.saveTreeUri(this, uri, label)
+        val label = Memory.providerLabel(this, uri)
+        Memory.saveBackupTreeUri(this, uri, label)
         renderBackupStatus()
         Toast.makeText(this, "Folder cadangan terhubung: $label", Toast.LENGTH_SHORT).show()
         performBackup(uri)
@@ -485,12 +486,12 @@ class PengaturanActivity : AppCompatActivity() {
         val content = binding.contentPengaturan
         content.tvBackupStatus.text = "Sedang mencadangkan..."
 
-        val json = TaskRepository.buildBackupJson()
+        val json = Memory.buildBackupJson()
         val appContext = applicationContext
 
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { BackupStore.writeBackup(appContext, treeUri, json) }
+                runCatching { Memory.writeBackup(appContext, treeUri, json) }
             }
             isBackingUp = false
             renderBackupStatus()
@@ -508,7 +509,7 @@ class PengaturanActivity : AppCompatActivity() {
                     Toast.LENGTH_LONG
                 ).show()
                 if (error is SecurityException) {
-                    BackupStore.clearTreeUri(this@PengaturanActivity)
+                    Memory.clearBackupTreeUri(this@PengaturanActivity)
                     renderBackupStatus()
                 }
             }
@@ -534,8 +535,8 @@ class PengaturanActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val readResult = withContext(Dispatchers.IO) {
                 runCatching {
-                    val name = BackupStore.displayName(this@PengaturanActivity, uri)
-                    val text = BackupStore.readText(this@PengaturanActivity, uri)
+                    val name = Memory.backupDisplayName(this@PengaturanActivity, uri)
+                    val text = Memory.readBackupText(this@PengaturanActivity, uri)
                     name to text
                 }
             }
@@ -614,7 +615,7 @@ class PengaturanActivity : AppCompatActivity() {
                     "File cadangan yang sudah ada di Google Drive tidak dihapus."
             )
             .setPositiveButton("Putuskan") { _, _ ->
-                BackupStore.clearTreeUri(this)
+                Memory.clearBackupTreeUri(this)
                 renderBackupStatus()
                 Toast.makeText(this, "Folder cadangan diputuskan", Toast.LENGTH_SHORT).show()
             }
@@ -624,8 +625,8 @@ class PengaturanActivity : AppCompatActivity() {
 
     private fun renderBackupStatus() {
         val content = binding.contentPengaturan
-        val last = BackupStore.lastBackup(this)
-        val connected = BackupStore.getTreeUri(this) != null
+        val last = Memory.lastBackup(this)
+        val connected = Memory.getBackupTreeUri(this) != null
 
         content.tvBackupStatus.text = when {
             last != null -> {
@@ -633,7 +634,7 @@ class PengaturanActivity : AppCompatActivity() {
                     .format(Date(last.epochMillis))
                 "Tersimpan di ${last.providerLabel} • $time • ${formatFileSize(last.sizeBytes)}"
             }
-            connected -> "Folder ${BackupStore.getProviderLabel(this) ?: "cadangan"} terhubung • Belum ada cadangan"
+            connected -> "Folder ${Memory.getBackupProviderLabel(this) ?: "cadangan"} terhubung • Belum ada cadangan"
             else -> "Belum ada cadangan • Ketuk untuk mulai"
         }
     }
@@ -655,7 +656,7 @@ class PengaturanActivity : AppCompatActivity() {
         if (avatarUrl == loadedAvatarUrl) return
         loadedAvatarUrl = avatarUrl
         lifecycleScope.launch {
-            val bitmap = ImageUploadHelper.loadImageBitmapFromServer(avatarUrl)
+            val bitmap = Kamera.loadImageBitmapFromServer(avatarUrl)
             if (bitmap != null && avatarUrl == loadedAvatarUrl) {
                 content.ivProfileAvatar.setImageBitmap(bitmap)
                 content.ivTopAvatar.setImageBitmap(bitmap)
@@ -669,7 +670,7 @@ class PengaturanActivity : AppCompatActivity() {
             .setTitle("Ganti Foto Profil")
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> PermissionHelper.requestCameraWithRationale(
+                    0 -> Kamera.requestCameraWithRationale(
                         activity = this,
                         launcher = cameraPermissionLauncher,
                         onAlreadyGranted = { launchAvatarCamera() }
@@ -684,7 +685,7 @@ class PengaturanActivity : AppCompatActivity() {
     private fun launchAvatarCamera() {
         // Coba buka kamera langsung; lihat catatan di DetailTugasActivity.
         runCatching {
-            val (uri, file) = ImageUploadHelper.createCameraPhotoUri(this)
+            val (uri, file) = Kamera.createCameraPhotoUri(this)
             pendingAvatarUri = uri
             pendingAvatarFile = file
             takePictureLauncher.launch(uri)
@@ -733,13 +734,13 @@ class PengaturanActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             val compressed = runCatching {
-                ImageUploadHelper.compressUriToJpegFile(this@PengaturanActivity, uri)
+                Kamera.compressUriToJpegFile(this@PengaturanActivity, uri)
             }
             pendingAvatarFile?.delete()
             pendingAvatarFile = null
 
             compressed.onSuccess { imageFile ->
-                TaskRepository.uploadProfileAvatar(imageFile, displayName) { result ->
+                Kamera.uploadProfileAvatar(imageFile, displayName) { result ->
                     isUploadingAvatar = false
                     result.onSuccess {
                         loadedAvatarUrl = null

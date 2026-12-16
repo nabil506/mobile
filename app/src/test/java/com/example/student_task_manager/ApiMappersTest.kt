@@ -20,8 +20,11 @@ import com.example.student_task_manager.network.TaskDto
 import com.example.student_task_manager.network.toCreateRequest
 import com.example.student_task_manager.network.toDomain
 import com.example.student_task_manager.network.toUpdateRequest
-import com.example.student_task_manager.util.ImageUploadHelper
-import com.example.student_task_manager.worker.ReminderScheduler
+import com.example.student_task_manager.fitur.Kamera
+import com.example.student_task_manager.fitur.Login
+import com.example.student_task_manager.fitur.Memory
+import com.example.student_task_manager.fitur.Reminder
+import com.example.student_task_manager.fitur.Token
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -295,13 +298,44 @@ class ApiMappersTest {
     fun reminderScheduler_and_imageHelper_computeExpectedValues() {
         val now = LocalDateTime.of(2026, 12, 10, 10, 0, 0)
         val futureDue = LocalDateTime.of(2026, 12, 12, 10, 0, 0)
-        val delayMs = ReminderScheduler.calculateReminderDelayMillis(futureDue, 1440, now)
+        val delayMs = Reminder.calculateReminderDelayMillis(futureDue, 1440, now)
         assertEquals(24L * 60L * 60L * 1000L, delayMs)
 
         val expiredDue = LocalDateTime.of(2026, 12, 8, 9, 0, 0)
-        assertNull(ReminderScheduler.calculateReminderDelayMillis(expiredDue, 1440, now))
+        assertNull(Reminder.calculateReminderDelayMillis(expiredDue, 1440, now))
 
-        assertEquals(1, ImageUploadHelper.calculateInSampleSize(800, 600, 1280, 1280))
-        assertEquals(2, ImageUploadHelper.calculateInSampleSize(4000, 3000, 1280, 1280))
+        assertEquals(1, Kamera.calculateInSampleSize(800, 600, 1280, 1280))
+        assertEquals(2, Kamera.calculateInSampleSize(4000, 3000, 1280, 1280))
+    }
+
+    @Test
+    fun fiturTokenLoginAndMemory_workCorrectlyInUnitTest() {
+        Token.hapusSesi(null)
+        assertFalse(Token.punyaTokenAktif())
+        assertFalse(Login.isLoggedIn())
+
+        Token.simpanSesi(null, "abc123token")
+        assertTrue(Token.punyaTokenAktif())
+        assertTrue(Login.isLoggedIn())
+        Token.hapusSesi(null)
+
+        val sample = TaskItem(
+            id = "99",
+            title = "Uji Memory",
+            courseCode = "IF3024",
+            courseName = "Pemrograman Android",
+            description = "Round trip JSON",
+            dueDate = LocalDate.of(2026, 12, 20),
+            dueTime = "21:00"
+        )
+        Memory.upsertTaskInMemory(sample)
+        assertEquals("Uji Memory", Memory.getTaskById("99")?.title)
+
+        val updated = sample.copy(title = "Uji Memory Diubah")
+        Memory.upsertTaskInMemory(updated)
+        assertEquals("Uji Memory Diubah", Memory.getTaskById("99")?.title)
+
+        Memory.bersihkanCacheAkun()
+        assertNull(Memory.getTaskById("99"))
     }
 }

@@ -17,13 +17,11 @@ import com.example.student_task_manager.LoginActivity
 import com.example.student_task_manager.PengaturanActivity
 import com.example.student_task_manager.R
 import com.example.student_task_manager.TambahTugasActivity
-import com.example.student_task_manager.data.TaskRepository
+import com.example.student_task_manager.fitur.Notifikasi
 import com.example.student_task_manager.model.AppThemeMode
 import com.example.student_task_manager.model.TaskStatus
 import com.google.android.material.bottomnavigation.BottomNavigationView
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.FloatingActionButton
-import java.time.LocalDate
 
 object NavigationHelper {
 
@@ -135,49 +133,7 @@ object NavigationHelper {
     }
 
     fun showNotificationsDialog(context: Context) {
-        TaskRepository.fetchNotifications()
-
-        val today = LocalDate.now()
-        val serverNotifs = TaskRepository.getNotifications().take(5)
-        val upcoming = TaskRepository.getAllTasks()
-            .filter { it.status != TaskStatus.COMPLETED && !it.dueDate.isBefore(today) }
-            .sortedBy { it.dueDate }
-            .take(4)
-
-        val sections = mutableListOf<String>()
-        if (serverNotifs.isNotEmpty()) {
-            val historyText = serverNotifs.joinToString("\n\n") { n ->
-                val unreadDot = if (n.isRead) "○" else "●"
-                "$unreadDot ${n.title}\n  ${n.message}"
-            }
-            sections.add("Riwayat Pengingat (Server):\n\n$historyText")
-        }
-
-        if (upcoming.isNotEmpty()) {
-            val upcomingText = upcoming.joinToString("\n\n") { task ->
-                val badge = DateFormatterHelper.formatCountdownBadge(task.dueDate, today)
-                "• ${task.title}\n  ${task.courseName} — $badge (${task.dueTime} WIB)"
-            }
-            sections.add("Deadline Mendatang:\n\n$upcomingText")
-        }
-
-        val message = if (sections.isEmpty()) {
-            "Semua tugasmu sudah tuntas! Tidak ada pengingat mendesak saat ini."
-        } else {
-            sections.joinToString("\n\n────────────────\n\n")
-        }
-
-        val builder = MaterialAlertDialogBuilder(context)
-            .setTitle("Pengingat Deadline")
-            .setMessage(message)
-            .setPositiveButton("Tutup", null)
-
-        if (serverNotifs.any { !it.isRead }) {
-            builder.setNeutralButton("Tandai Dibaca") { _, _ ->
-                TaskRepository.markAllNotificationsRead()
-            }
-        }
-        builder.show()
+        Notifikasi.showNotificationsDialog(context)
     }
 
     @Suppress("DEPRECATION")

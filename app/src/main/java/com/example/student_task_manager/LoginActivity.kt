@@ -6,19 +6,37 @@ import android.text.method.HideReturnsTransformationMethod
 import android.text.method.PasswordTransformationMethod
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import com.example.student_task_manager.data.TaskRepository
 import com.example.student_task_manager.databinding.ActivityLoginBinding
+import com.example.student_task_manager.fitur.Login
+import com.example.student_task_manager.fitur.Memory
 import com.example.student_task_manager.util.NavigationHelper
+import com.example.student_task_manager.util.PermissionHelper
 
 class LoginActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityLoginBinding
     private var passwordVisible = false
+    private var pendingCredentials: Pair<String, String>? = null
+
+    private val localNetworkPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val credentials = pendingCredentials
+        pendingCredentials = null
+        if (granted) {
+            if (credentials != null) {
+                performLogin(credentials.first, credentials.second)
+            }
+        } else {
+            PermissionHelper.handleLocalNetworkDenied(this)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        TaskRepository.init(applicationContext)
-        NavigationHelper.applySavedTheme(TaskRepository.getAppPreferences().themeMode)
+        Memory.init(applicationContext)
+        NavigationHelper.applySavedTheme(Memory.getAppPreferences().themeMode)
 
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -76,10 +94,25 @@ class LoginActivity : AppCompatActivity() {
             return
         }
 
+        pendingCredentials = username to password
+        PermissionHelper.requestLocalNetworkWithRationale(
+            activity = this,
+            launcher = localNetworkPermissionLauncher,
+            onAlreadyGranted = {
+                pendingCredentials = null
+                performLogin(username, password)
+            },
+            onCancelled = {
+                pendingCredentials = null
+            }
+        )
+    }
+
+    private fun performLogin(username: String, password: String) {
         binding.btnLogin.isEnabled = false
         binding.btnLogin.text = "Memproses..."
 
-        TaskRepository.login(username, password) { result ->
+        Login.login(username, password) { result ->
             result.onSuccess { profile ->
                 Toast.makeText(this, "Selamat datang, ${profile.name}!", Toast.LENGTH_SHORT).show()
                 NavigationHelper.openBerandaFresh(this)
