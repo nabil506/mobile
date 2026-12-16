@@ -48,6 +48,8 @@ data class TaskDto(
     val status: String = "belum_dimulai",
     val bobot_nilai: String? = null,
     val is_reminder_aktif: Int = 1,
+    val reminder_offset_menit: Int? = null,
+    val efektif_reminder_menit: Int? = null,
     val total_subtugas: Int = 0,
     val subtugas_selesai: Int = 0,
     val persen_progres: Int = 0,
@@ -70,7 +72,9 @@ data class AttachmentDto(
     val tipe: String = "",
     val nama_tampilan: String = "",
     val url_atau_path: String = "",
-    val mime_type: String? = null
+    val mime_type: String? = null,
+    val ukuran_byte: Long? = null,
+    val created_at: String? = null
 )
 
 data class ProfileDto(
@@ -82,7 +86,13 @@ data class ProfileDto(
     val program_studi: String = "",
     val universitas: String = "",
     val semester_saat_ini: Int = 5,
-    val status_akademik: String = "aktif"
+    val status_akademik: String = "aktif",
+    val avatar_url: String? = null
+)
+
+data class UploadAvatarResponse(
+    val pesan: String = "",
+    val profile: ProfileDto? = null
 )
 
 data class PreferencesDto(
@@ -102,11 +112,17 @@ data class StudyTipDto(
 
 data class NotificationDto(
     val id: Int = 0,
+    val user_id: Int = 1,
     val task_id: Int? = null,
+    val judul_tugas: String? = null,
+    val kode_mk: String? = null,
+    val nama_mk: String? = null,
     val tipe: String = "",
     val judul: String = "",
     val pesan: String = "",
     val is_dibaca: Int = 0,
+    val dijadwalkan_at: String? = null,
+    val terkirim_at: String? = null,
     val created_at: String? = null
 )
 
@@ -117,7 +133,8 @@ data class CreateTaskRequest(
     val deadline_at: String,
     val prioritas: String,
     val status: String,
-    val is_reminder_aktif: Int
+    val is_reminder_aktif: Int,
+    val reminder_offset_menit: Int? = null
 )
 
 data class UpdateTaskRequest(
@@ -127,7 +144,39 @@ data class UpdateTaskRequest(
     val deadline_at: String,
     val prioritas: String,
     val status: String,
-    val is_reminder_aktif: Int
+    val is_reminder_aktif: Int,
+    val reminder_offset_menit: Int? = null
+)
+
+data class PatchTaskReminderRequest(
+    val is_reminder_aktif: Int,
+    val reminder_offset_menit: Int? = null
+)
+
+data class UploadAttachmentResponse(
+    val pesan: String = "",
+    val attachment: AttachmentDto? = null,
+    val task: TaskDto? = null
+)
+
+data class DeleteAttachmentResponse(
+    val pesan: String = "",
+    val task: TaskDto? = null
+)
+
+data class CreateNotificationRequest(
+    val task_id: Int? = null,
+    val tipe: String = "deadline_custom",
+    val judul: String,
+    val pesan: String,
+    val dijadwalkan_at: String? = null,
+    val terkirim_at: String? = null
+)
+
+data class MarkNotificationReadResponse(
+    val pesan: String = "",
+    val notification: NotificationDto? = null,
+    val jumlah_diperbarui: Int = 0
 )
 
 data class AddSubTaskRequest(

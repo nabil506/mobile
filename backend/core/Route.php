@@ -86,6 +86,22 @@ class Route
         $foundpath = false;
 
         try {
+            // Sajikan file gambar lampiran yang diunggah dengan validasi nama acak ketat
+            if ($requestmethod === 'GET' && preg_match('#^/uploads/tasks/([a-f0-9]{32}\.(?:jpg|jpeg|png|webp))$#i', $parseuri, $matches)) {
+                Helper::cekApiKey();
+                $taskController = new \app\controllers\TaskController();
+                $taskController->serveAttachmentFileByName($matches[1]);
+                return;
+            }
+
+            // Sajikan file foto profil dengan validasi nama acak ketat
+            if ($requestmethod === 'GET' && preg_match('#^/uploads/avatars/([a-f0-9]{32}\.(?:jpg|jpeg|png|webp))$#i', $parseuri, $matches)) {
+                Helper::cekApiKey();
+                $metaController = new \app\controllers\MetaController();
+                $metaController->serveAvatarFileByName($matches[1]);
+                return;
+            }
+
             foreach (self::$routes as $route) {
                 if ($route['path'] === $parseuri) {
                     $foundpath = true;

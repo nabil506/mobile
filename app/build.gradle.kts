@@ -16,7 +16,12 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField("String", "API_BASE_URL", "\"http://10.0.2.2:8080/\"")
+        // Emulator: 10.0.2.2 = localhost laptop. HP FISIK tidak bisa memakai
+        // 10.0.2.2 — override lewat gradle.properties (API_BASE_URL=...)
+        // atau perintah: ./gradlew assembleDebug -PAPI_BASE_URL=http://192.168.x.x:8080/
+        val apiBaseUrl = providers.gradleProperty("API_BASE_URL").orNull
+            ?: "http://10.0.2.2:8080/"
+        buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
         buildConfigField("String", "API_KEY", "\"task-manager-dev-key\"")
     }
 
@@ -48,6 +53,8 @@ dependencies {
     implementation(libs.retrofit.converter.gson)
     implementation(libs.okhttp.logging)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.exifinterface)
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)

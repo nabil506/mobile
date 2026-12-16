@@ -11,11 +11,13 @@ require_once __DIR__ . '/../core/Route.php';
 require_once __DIR__ . '/../controllers/TaskController.php';
 require_once __DIR__ . '/../controllers/MetaController.php';
 require_once __DIR__ . '/../controllers/AuthController.php';
+require_once __DIR__ . '/../controllers/NotificationController.php';
 
 use app\core\Route;
 use app\controllers\TaskController;
 use app\controllers\MetaController;
 use app\controllers\AuthController;
+use app\controllers\NotificationController;
 
 // Health & Bootstrap
 Route::get('/', MetaController::class, 'healthCheck', false);
@@ -47,9 +49,21 @@ Route::post('/tasks/subtasks', TaskController::class, 'addSubTask');
 Route::patch('/tasks/subtasks/toggle', TaskController::class, 'toggleSubTask');
 Route::delete('/tasks/subtasks', TaskController::class, 'deleteSubTask');
 
+// Attachments (Unggah & Hapus Lampiran Foto Aman)
+Route::post('/tasks/attachment', TaskController::class, 'uploadAttachment');
+Route::get('/tasks/attachment/file', TaskController::class, 'serveAttachmentFile');
+Route::delete('/tasks/attachment', TaskController::class, 'deleteAttachment');
+
+// Notifications (Riwayat & Sinkronisasi Pengingat WorkManager)
+Route::get('/notifications', NotificationController::class, 'listNotifications');
+Route::post('/notifications', NotificationController::class, 'createNotification');
+Route::patch('/notifications/read', NotificationController::class, 'markAsRead');
+
 // Student Profile & App Preferences
 Route::get('/profile', MetaController::class, 'getProfile');
 Route::put('/profile', MetaController::class, 'updateProfile');
+Route::post('/profile/avatar', MetaController::class, 'uploadAvatar');
+Route::get('/profile/avatar/file', MetaController::class, 'serveAvatarFile');
 Route::get('/preferences', MetaController::class, 'getPreferences');
 Route::put('/preferences', MetaController::class, 'updatePreferences');
 

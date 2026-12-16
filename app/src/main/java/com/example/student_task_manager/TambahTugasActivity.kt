@@ -5,6 +5,7 @@ import android.app.TimePickerDialog
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.example.student_task_manager.data.TaskRepository
@@ -15,6 +16,7 @@ import com.example.student_task_manager.model.TaskPriority
 import com.example.student_task_manager.model.TaskStatus
 import com.example.student_task_manager.util.DateFormatterHelper
 import com.example.student_task_manager.util.NavigationHelper
+import com.example.student_task_manager.util.PermissionHelper
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.time.LocalDate
 
@@ -28,6 +30,23 @@ class TambahTugasActivity : AppCompatActivity() {
     private var selectedHour: Int = 23
     private var selectedMinute: Int = 59
     private var selectedPriority: TaskPriority = TaskPriority.HIGH
+    private var initializingReminderSwitch: Boolean = false
+    private var pendingSaveAfterPermission: Boolean = false
+    private var askedNotificationInSession: Boolean = false
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val shouldContinueSave = pendingSaveAfterPermission
+        pendingSaveAfterPermission = false
+        if (granted) {
+            if (shouldContinueSave) saveTask()
+        } else {
+            PermissionHelper.handleNotificationDenied(this) {
+                if (shouldContinueSave) saveTask()
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         TaskRepository.init(applicationContext)
@@ -65,7 +84,9 @@ class TambahTugasActivity : AppCompatActivity() {
             selectedHour = parts.getOrNull(0)?.toIntOrNull() ?: 23
             selectedMinute = parts.getOrNull(1)?.toIntOrNull() ?: 59
             selectedPriority = task.priority
+            initializingReminderSwitch = true
             binding.switchReminder.isChecked = task.reminderEnabled
+            initializingReminderSwitch = false
         }
 
         binding.tvSelectedCourse.text = selectedCourse.name
@@ -105,8 +126,46 @@ class TambahTugasActivity : AppCompatActivity() {
             updatePrioritySelection()
         }
 
+        binding.switchReminder.setOnCheckedChangeListener { _, isChecked ->
+            if (initializingReminderSwitch) return@setOnCheckedChangeListener
+            if (isChecked && !PermissionHelper.hasNotificationPermission(this)) {
+                askedNotificationInSession = true
+                PermissionHelper.requestNotificationWithRationale(
+                    activity = this,
+                    launcher = notificationPermissionLauncher,
+                    onAlreadyGranted = {}
+                )
+            }
+        }
+
         binding.btnSaveTask.setOnClickListener {
-            saveTask()
+            val title = binding.etTaskTitle.text?.toString()?.trim().orEmpty()
+            if (title.isEmpty()) {
+                binding.etTaskTitle.error = "Nama tugas wajib diisi"
+                binding.etTaskTitle.requestFocus()
+                return@setOnClickListener
+            }
+            if (binding.switchReminder.isChecked &&
+                !PermissionHelper.hasNotificationPermission(this) &&
+                !askedNotificationInSession
+            ) {
+                askedNotificationInSession = true
+                pendingSaveAfterPermission = true
+                PermissionHelper.requestNotificationWithRationale(
+                    activity = this,
+                    launcher = notificationPermissionLauncher,
+                    onAlreadyGranted = {
+                        pendingSaveAfterPermission = false
+                        saveTask()
+                    },
+                    onContinueWithoutPermission = {
+                        pendingSaveAfterPermission = false
+                        saveTask()
+                    }
+                )
+            } else {
+                saveTask()
+            }
         }
     }
 

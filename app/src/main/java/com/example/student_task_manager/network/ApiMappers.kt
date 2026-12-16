@@ -3,7 +3,9 @@ package com.example.student_task_manager.network
 import com.example.student_task_manager.model.AppPreferences
 import com.example.student_task_manager.model.AppThemeMode
 import com.example.student_task_manager.model.CourseOption
+import com.example.student_task_manager.model.NotificationItem
 import com.example.student_task_manager.model.SubTask
+import com.example.student_task_manager.model.TaskAttachment
 import com.example.student_task_manager.model.TaskItem
 import com.example.student_task_manager.model.TaskPriority
 import com.example.student_task_manager.model.TaskStatus
@@ -29,6 +31,8 @@ fun TaskDto.toDomain(existing: TaskItem? = null): TaskItem {
 
     val linkAttachment = attachments?.firstOrNull { it.tipe == "link" }
     val fileAttachment = attachments?.firstOrNull { it.tipe == "file" }
+
+    val mappedAttachments = attachments?.map { it.toDomain() } ?: existing?.attachments.orEmpty()
 
     val resolvedRepoLink = if (attachments != null) {
         linkAttachment?.nama_tampilan?.ifBlank { linkAttachment.url_atau_path }.orEmpty()
@@ -66,11 +70,38 @@ fun TaskDto.toDomain(existing: TaskItem? = null): TaskItem {
         reminderEnabled = is_reminder_aktif != 0,
         repoLink = resolvedRepoLink,
         attachmentName = resolvedAttachmentName,
+        attachments = mappedAttachments,
         subTasks = mappedSubTasks,
         courseId = course_id,
-        apiProgressPercent = persen_progres
+        apiProgressPercent = persen_progres,
+        reminderOffsetMinutes = reminder_offset_menit ?: existing?.reminderOffsetMinutes,
+        effectiveReminderMinutes = efektif_reminder_menit ?: existing?.effectiveReminderMinutes ?: 1440
     )
 }
+
+fun AttachmentDto.toDomain(): TaskAttachment = TaskAttachment(
+    id = id.toString(),
+    taskId = task_id.toString(),
+    type = tipe,
+    displayName = nama_tampilan,
+    urlOrPath = url_atau_path,
+    mimeType = mime_type,
+    sizeBytes = ukuran_byte
+)
+
+fun NotificationDto.toDomain(): NotificationItem = NotificationItem(
+    id = id.toString(),
+    taskId = task_id?.toString(),
+    taskTitle = judul_tugas,
+    courseCode = kode_mk,
+    type = tipe,
+    title = judul,
+    message = pesan,
+    isRead = is_dibaca != 0,
+    scheduledAt = dijadwalkan_at,
+    sentAt = terkirim_at,
+    createdAt = created_at
+)
 
 fun SubTaskDto.toDomain(): SubTask = SubTask(
     id = id.toString(),
@@ -87,7 +118,8 @@ fun ProfileDto.toDomain(): UserProfile = UserProfile(
     nim = nim,
     semester = "Semester $semester_saat_ini",
     isActive = status_akademik == "aktif",
-    email = email
+    email = email,
+    avatarUrl = avatar_url.orEmpty()
 )
 
 fun PreferencesDto.toDomain(googleCalendarSynced: Boolean): AppPreferences = AppPreferences(
@@ -105,7 +137,8 @@ fun TaskItem.toCreateRequest(resolvedCourseId: Int): CreateTaskRequest = CreateT
     deadline_at = formatDeadlineForApi(dueDate, dueTime),
     prioritas = priority.toApiString(),
     status = status.toApiString(),
-    is_reminder_aktif = if (reminderEnabled) 1 else 0
+    is_reminder_aktif = if (reminderEnabled) 1 else 0,
+    reminder_offset_menit = reminderOffsetMinutes
 )
 
 fun TaskItem.toUpdateRequest(resolvedCourseId: Int): UpdateTaskRequest = UpdateTaskRequest(
@@ -115,7 +148,8 @@ fun TaskItem.toUpdateRequest(resolvedCourseId: Int): UpdateTaskRequest = UpdateT
     deadline_at = formatDeadlineForApi(dueDate, dueTime),
     prioritas = priority.toApiString(),
     status = status.toApiString(),
-    is_reminder_aktif = if (reminderEnabled) 1 else 0
+    is_reminder_aktif = if (reminderEnabled) 1 else 0,
+    reminder_offset_menit = reminderOffsetMinutes
 )
 
 fun UserProfile.toUpdateRequest(): UpdateProfileRequest {

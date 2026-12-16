@@ -168,7 +168,7 @@ CREATE TABLE IF NOT EXISTS subtasks (
 CREATE TABLE IF NOT EXISTS task_attachments (
   id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   task_id       BIGINT UNSIGNED NOT NULL,
-  tipe          ENUM('link', 'file') NOT NULL,
+  tipe          ENUM('link', 'file', 'image') NOT NULL,
   nama_tampilan VARCHAR(255) NOT NULL,
   url_atau_path VARCHAR(1000) NOT NULL,
   mime_type     VARCHAR(100) NULL,
@@ -179,6 +179,9 @@ CREATE TABLE IF NOT EXISTS task_attachments (
     FOREIGN KEY (task_id) REFERENCES tasks (id)
     ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+ALTER TABLE task_attachments
+  MODIFY COLUMN tipe ENUM('link', 'file', 'image') NOT NULL;
 
 -- =============================================================================
 -- 8. NOTIFICATIONS (Riwayat & Antrean Notifikasi)
@@ -344,6 +347,7 @@ SELECT
   t.status,
   t.bobot_nilai,
   t.is_reminder_aktif,
+  t.reminder_offset_menit,
   COALESCE(t.reminder_offset_menit, us.interval_pengingat_menit, 1440) AS efektif_reminder_menit,
   t.is_archived,
   t.completed_at,

@@ -102,11 +102,10 @@ class Helper
             return (int) $userId;
         }
 
-        if ($wajibToken) {
-            self::kirim(['pesan' => 'Token autentikasi wajib dikirim'], 401);
-        }
-
-        return 1;
+        // Keamanan: token Bearer WAJIB untuk semua endpoint terproteksi.
+        // Tidak ada lagi fallback ke user 1 — tanpa login (POST /auth/login)
+        // request harus ditolak 401.
+        self::kirim(['pesan' => 'Token autentikasi wajib dikirim (login terlebih dahulu)'], 401);
     }
 
     /**

@@ -1,12 +1,16 @@
 package com.example.student_task_manager.network
 
+import okhttp3.MultipartBody
+import okhttp3.RequestBody
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.Multipart
 import retrofit2.http.PATCH
 import retrofit2.http.POST
 import retrofit2.http.PUT
+import retrofit2.http.Part
 import retrofit2.http.Query
 
 interface TaskApiService {
@@ -97,6 +101,13 @@ interface TaskApiService {
         @Body body: UpdateProfileRequest
     ): Response<ProfileDto>
 
+    @Multipart
+    @POST("profile/avatar")
+    suspend fun uploadProfileAvatar(
+        @Part file: MultipartBody.Part,
+        @Part("nama_tampilan") displayName: RequestBody? = null
+    ): Response<UploadAvatarResponse>
+
     @GET("preferences")
     suspend fun getPreferences(): Response<PreferencesDto>
 
@@ -104,4 +115,40 @@ interface TaskApiService {
     suspend fun updatePreferences(
         @Body body: UpdatePreferencesRequest
     ): Response<PreferencesDto>
+
+    @PATCH("tasks")
+    suspend fun patchTaskReminder(
+        @Query("id") id: Int,
+        @Body body: PatchTaskReminderRequest
+    ): Response<TaskDto>
+
+    @Multipart
+    @POST("tasks/attachment")
+    suspend fun uploadTaskAttachment(
+        @Query("id") taskId: Int,
+        @Part file: MultipartBody.Part,
+        @Part("nama_tampilan") displayName: RequestBody? = null
+    ): Response<UploadAttachmentResponse>
+
+    @DELETE("tasks/attachment")
+    suspend fun deleteTaskAttachment(
+        @Query("id") taskId: Int,
+        @Query("attachmentId") attachmentId: Int
+    ): Response<DeleteAttachmentResponse>
+
+    @GET("notifications")
+    suspend fun getNotifications(
+        @Query("unread") unread: Int? = null,
+        @Query("limit") limit: Int? = null
+    ): Response<List<NotificationDto>>
+
+    @POST("notifications")
+    suspend fun createNotification(
+        @Body body: CreateNotificationRequest
+    ): Response<NotificationDto>
+
+    @PATCH("notifications/read")
+    suspend fun markNotificationRead(
+        @Query("id") id: String = "all"
+    ): Response<MarkNotificationReadResponse>
 }

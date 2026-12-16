@@ -11,15 +11,24 @@ use app\config\Helper;
 class MetaController
 {
     private $pdo;
-    private $userId = 1;
+    private $userId = null;
 
     /**
      * Membuka koneksi database melalui kelas Database.
+     * User aktif di-resolve secara lazy lewat uid() agar GET /health
+     * tetap bisa tanpa token, sedangkan semua endpoint lain wajib Bearer token.
      */
     public function __construct()
     {
         $this->pdo = Database::getConnection();
-        $this->userId = Helper::resolveUserId($this->pdo, false);
+    }
+
+    private function uid()
+    {
+        if ($this->userId === null) {
+            $this->userId = Helper::resolveUserId($this->pdo, true);
+        }
+        return $this->userId;
     }
 
     /**
@@ -49,7 +58,7 @@ class MetaController
 
         $query = "SELECT * FROM v_dashboard_summary WHERE user_id = ? LIMIT 1";
         $stmt = $this->pdo->prepare($query);
-        $stmt->execute([$this->userId]);
+        $stmt->execute([$this->uid()]);
         $summary = $stmt->fetch() ?: [];
 
         $query = "SELECT id, nama, deskripsi, warna_hex, ikon FROM task_categories ORDER BY id ASC";
@@ -62,11 +71,17 @@ class MetaController
         $stmt->execute();
         $studyTip = $stmt->fetch() ?: null;
 
-        $query = "SELECT id, task_id, tipe, judul, pesan, is_dibaca, created_at
-                  FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 10";
+        $query = "SELECT id, user_id, task_id, tipe, judul, pesan, is_dibaca, dijadwalkan_at, terkirim_at, created_at
+                  FROM notifications WHERE user_id = ? ORDER BY COALESCE(terkirim_at, created_at) DESC, id DESC LIMIT 20";
         $stmt = $this->pdo->prepare($query);
-        $stmt->execute([$this->userId]);
-        $notifications = $stmt->fetchAll();
+        $stmt->execute([$this->uid()]);
+        $notifications = array_map(static function ($row) {
+            $row['id'] = (int) $row['id'];
+            $row['user_id'] = (int) $row['user_id'];
+            $row['task_id'] = $row['task_id'] !== null ? (int) $row['task_id'] : null;
+            $row['is_dibaca'] = (int) $row['is_dibaca'];
+            return $row;
+        }, $stmt->fetchAll());
 
         $taskController = new TaskController();
         $tasks = $taskController->ambilSemuaTugas($_GET);
@@ -110,7 +125,7 @@ class MetaController
         // Ambil semester aktif user
         $query = "SELECT id FROM semesters WHERE user_id = ? ORDER BY is_aktif DESC, id DESC LIMIT 1";
         $stmt = $this->pdo->prepare($query);
-        $stmt->execute([$this->userId]);
+        $stmt->execute([$this->uid()]);
         $semesterId = (int) $stmt->fetchColumn();
 
         // Cegah kode mata kuliah ganda pada semester yang sama
@@ -124,7 +139,7 @@ class MetaController
         $query = "INSERT INTO courses (user_id, semester_id, kode_mk, nama_mk, nama_dosen, sks, warna_hex)
                   VALUES (?, ?, ?, ?, ?, ?, ?)";
         $stmt = $this->pdo->prepare($query);
-        $stmt->execute([$this->userId, $semesterId, $kodeMk, $namaMk, $namaDosen ?: null, $sks, $warnaHex]);
+        $stmt->execute([$this->uid(), $semesterId, $kodeMk, $namaMk, $namaDosen ?: null, $sks, $warnaHex]);
 
         $idBaru = (int) $this->pdo->lastInsertId();
         $query = "SELECT id, user_id, semester_id, kode_mk, nama_mk, nama_dosen, sks, warna_hex FROM courses WHERE id = ?";
@@ -162,13 +177,152 @@ class MetaController
             Helper::kirim(['pesan' => 'Data profil tidak boleh kosong'], 400);
         }
 
+        if (!in_array($status, ['aktif', 'cuti', 'lulus', 'nonaktif'], true)) {
+            Helper::kirim(['pesan' => 'status_akademik harus aktif, cuti, lulus, atau nonaktif'], 400);
+        }
+
+        // NIM/email bersifat unik: tolak bila sudah dipakai akun lain (409, bukan 500)
+        $stmtCek = $this->pdo->prepare(
+            "SELECT id FROM users WHERE (nim = ? OR email = ?) AND id <> ? LIMIT 1"
+        );
+        $stmtCek->execute([$nim, $email, $this->uid()]);
+        if ($stmtCek->fetchColumn()) {
+            Helper::kirim(['pesan' => 'NIM atau email sudah terdaftar pada akun lain'], 409);
+        }
+
         $query = "UPDATE users
                   SET nim = ?, nama_lengkap = ?, email = ?, program_studi = ?, universitas = ?, semester_saat_ini = ?, status_akademik = ?
                   WHERE id = ?";
         $stmt = $this->pdo->prepare($query);
-        $stmt->execute([$nim, $nama, $email, $prodi, $kampus, $semester, $status, $this->userId]);
+        $stmt->execute([$nim, $nama, $email, $prodi, $kampus, $semester, $status, $this->uid()]);
 
         Helper::kirim($this->ambilProfile());
+    }
+
+    /**
+     * Mengunggah foto profil pengguna (POST /profile/avatar).
+     * Isi file divalidasi dari byte aslinya, lalu disimpan dengan nama acak.
+     */
+    public function uploadAvatar()
+    {
+        if (!isset($_FILES['file']) || !is_array($_FILES['file'])) {
+            Helper::kirim(['pesan' => 'File foto profil wajib dikirim melalui field multipart "file"'], 400);
+        }
+
+        $file = $_FILES['file'];
+        $error = (int) ($file['error'] ?? UPLOAD_ERR_NO_FILE);
+        if ($error !== UPLOAD_ERR_OK) {
+            $pesanError = match ($error) {
+                UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE => 'Ukuran foto melebihi batas maksimum server',
+                UPLOAD_ERR_NO_FILE => 'Foto profil belum dipilih',
+                default => 'Gagal menerima file unggahan',
+            };
+            Helper::kirim(['pesan' => $pesanError], 400);
+        }
+
+        $tmpPath = (string) ($file['tmp_name'] ?? '');
+        $sizeBytes = (int) ($file['size'] ?? 0);
+        if ($tmpPath === '' || !is_uploaded_file($tmpPath)) {
+            Helper::kirim(['pesan' => 'Sumber unggahan file tidak valid'], 400);
+        }
+        if ($sizeBytes <= 0 || $sizeBytes > 5 * 1024 * 1024) {
+            Helper::kirim(['pesan' => 'Ukuran foto profil harus antara 1 byte hingga 5 MB'], 400);
+        }
+
+        $finfo = finfo_open(FILEINFO_MIME_TYPE);
+        $detectedMime = $finfo ? finfo_file($finfo, $tmpPath) : false;
+        if ($finfo) {
+            finfo_close($finfo);
+        }
+
+        $allowedMimes = [
+            'image/jpeg' => 'jpg',
+            'image/png' => 'png',
+            'image/webp' => 'webp',
+        ];
+        if (!$detectedMime || !isset($allowedMimes[$detectedMime])) {
+            Helper::kirim(['pesan' => 'File ditolak: isi file harus berupa gambar JPG, PNG, atau WEBP yang valid'], 400);
+        }
+
+        $imageInfo = @getimagesize($tmpPath);
+        if ($imageInfo === false || empty($imageInfo[0]) || empty($imageInfo[1])) {
+            Helper::kirim(['pesan' => 'File gambar rusak atau tidak valid'], 400);
+        }
+        if (!in_array((int) ($imageInfo[2] ?? 0), [IMAGETYPE_JPEG, IMAGETYPE_PNG, IMAGETYPE_WEBP], true)) {
+            Helper::kirim(['pesan' => 'Format gambar tidak didukung'], 400);
+        }
+
+        $ext = $allowedMimes[$detectedMime];
+        $randomName = bin2hex(random_bytes(16)) . '.' . $ext;
+        $uploadDir = __DIR__ . '/../uploads/avatars';
+        if (!is_dir($uploadDir) && !mkdir($uploadDir, 0755, true)) {
+            Helper::error500('Gagal menyiapkan folder penyimpanan foto profil');
+        }
+
+        $destPath = $uploadDir . DIRECTORY_SEPARATOR . $randomName;
+        if (!move_uploaded_file($tmpPath, $destPath)) {
+            Helper::error500('Gagal menyimpan foto profil');
+        }
+
+        $profilLama = $this->ambilProfile();
+        $publicPath = '/uploads/avatars/' . $randomName;
+        $stmt = $this->pdo->prepare("UPDATE users SET avatar_url = ? WHERE id = ?");
+        $stmt->execute([$publicPath, $this->uid()]);
+
+        // Hapus file avatar lama agar tidak menumpuk di server.
+        $oldPath = (string) ($profilLama['avatar_url'] ?? '');
+        if (preg_match('#^/uploads/avatars/([a-f0-9]{32}\.(?:jpg|jpeg|png|webp))$#i', $oldPath, $m)) {
+            $oldFile = $uploadDir . DIRECTORY_SEPARATOR . $m[1];
+            if (is_file($oldFile)) {
+                @unlink($oldFile);
+            }
+        }
+
+        Helper::kirim([
+            'pesan' => 'Foto profil berhasil diperbarui',
+            'profile' => $this->ambilProfile(),
+        ], 201);
+    }
+
+    /**
+     * Mengirimkan file foto profil berdasarkan parameter ?file= (GET /profile/avatar/file).
+     */
+    public function serveAvatarFile()
+    {
+        $this->serveAvatarFileByName((string) ($_GET['file'] ?? ''));
+    }
+
+    /**
+     * Mengirimkan file avatar dengan validasi nama acak ketat (anti path traversal).
+     */
+    public function serveAvatarFileByName($filename)
+    {
+        $filename = basename(trim((string) $filename));
+        if (!preg_match('/^[a-f0-9]{32}\.(jpg|jpeg|png|webp)$/i', $filename, $matches)) {
+            Helper::kirim(['pesan' => 'Nama file tidak valid'], 400);
+        }
+
+        $uploadDir = realpath(__DIR__ . '/../uploads/avatars');
+        if ($uploadDir === false) {
+            Helper::error404('File tidak ditemukan');
+        }
+
+        $fullPath = realpath($uploadDir . DIRECTORY_SEPARATOR . $filename);
+        if ($fullPath === false || strpos($fullPath, $uploadDir) !== 0 || !is_file($fullPath)) {
+            Helper::error404('File tidak ditemukan');
+        }
+
+        $mime = match (strtolower($matches[1])) {
+            'png' => 'image/png',
+            'webp' => 'image/webp',
+            default => 'image/jpeg',
+        };
+
+        header('Content-Type: ' . $mime);
+        header('Content-Length: ' . filesize($fullPath));
+        header('Cache-Control: public, max-age=86400');
+        readfile($fullPath);
+        exit;
     }
 
     /**
@@ -201,7 +355,7 @@ class MetaController
                   SET notif_deadline_aktif = ?, notif_ringkasan_harian_aktif = ?, waktu_ringkasan_harian = ?, interval_pengingat_menit = ?, tema = ?
                   WHERE user_id = ?";
         $stmt = $this->pdo->prepare($query);
-        $stmt->execute([$notifDeadline, $notifHarian, $waktuHarian, $interval, $tema, $this->userId]);
+        $stmt->execute([$notifDeadline, $notifHarian, $waktuHarian, $interval, $tema, $this->uid()]);
 
         Helper::kirim($this->ambilPreferences());
     }
@@ -214,7 +368,7 @@ class MetaController
         $query = "SELECT id, user_id, semester_id, kode_mk, nama_mk, nama_dosen, sks, warna_hex
                   FROM courses WHERE user_id = ? ORDER BY id ASC";
         $stmt = $this->pdo->prepare($query);
-        $stmt->execute([$this->userId]);
+        $stmt->execute([$this->uid()]);
         return $stmt->fetchAll();
     }
 
@@ -223,10 +377,10 @@ class MetaController
      */
     private function ambilProfile()
     {
-        $query = "SELECT id, username, nim, nama_lengkap, email, program_studi, universitas, semester_saat_ini, status_akademik
+        $query = "SELECT id, username, nim, nama_lengkap, email, program_studi, universitas, semester_saat_ini, status_akademik, avatar_url
                   FROM users WHERE id = ? LIMIT 1";
         $stmt = $this->pdo->prepare($query);
-        $stmt->execute([$this->userId]);
+        $stmt->execute([$this->uid()]);
         $user = $stmt->fetch();
 
         if (!$user) {
@@ -243,7 +397,7 @@ class MetaController
         $query = "SELECT user_id, notif_deadline_aktif, notif_ringkasan_harian_aktif, waktu_ringkasan_harian, interval_pengingat_menit, tema
                   FROM user_settings WHERE user_id = ? LIMIT 1";
         $stmt = $this->pdo->prepare($query);
-        $stmt->execute([$this->userId]);
+        $stmt->execute([$this->uid()]);
         $settings = $stmt->fetch();
 
         if (!$settings) {

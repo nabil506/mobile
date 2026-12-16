@@ -11,6 +11,7 @@ import com.example.student_task_manager.network.AttachmentDto
 import com.example.student_task_manager.network.AuthResponse
 import com.example.student_task_manager.network.CourseDto
 import com.example.student_task_manager.network.LoginRequest
+import com.example.student_task_manager.network.NotificationDto
 import com.example.student_task_manager.network.PreferencesDto
 import com.example.student_task_manager.network.ProfileDto
 import com.example.student_task_manager.network.RegisterRequest
@@ -19,11 +20,15 @@ import com.example.student_task_manager.network.TaskDto
 import com.example.student_task_manager.network.toCreateRequest
 import com.example.student_task_manager.network.toDomain
 import com.example.student_task_manager.network.toUpdateRequest
+import com.example.student_task_manager.util.ImageUploadHelper
+import com.example.student_task_manager.worker.ReminderScheduler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
+import java.time.LocalDateTime
 
 class ApiMappersTest {
 
@@ -250,5 +255,53 @@ class ApiMappersTest {
         assertEquals("07:30:00", req.waktu_ringkasan_harian)
         assertEquals(2880, req.interval_pengingat_menit)
         assertEquals("sistem", req.tema)
+    }
+
+    @Test
+    fun attachmentAndNotificationDtos_mapCorrectly() {
+        val attDto = AttachmentDto(
+            id = 12,
+            task_id = 1,
+            tipe = "image",
+            nama_tampilan = "Papan_Tulis.jpg",
+            url_atau_path = "/uploads/tasks/0123456789abcdef0123456789abcdef.jpg",
+            mime_type = "image/jpeg",
+            ukuran_byte = 245760
+        )
+        val attDomain = attDto.toDomain()
+        assertEquals("12", attDomain.id)
+        assertTrue(attDomain.isImage)
+        assertEquals(245760L, attDomain.sizeBytes)
+
+        val notifDto = NotificationDto(
+            id = 7,
+            user_id = 1,
+            task_id = 1,
+            judul_tugas = "Proyek Akhir",
+            kode_mk = "IF3024",
+            tipe = "deadline_h1",
+            judul = "Deadline H-1",
+            pesan = "Segera kumpulkan",
+            is_dibaca = 0
+        )
+        val notifDomain = notifDto.toDomain()
+        assertEquals("7", notifDomain.id)
+        assertEquals("1", notifDomain.taskId)
+        assertFalse(notifDomain.isRead)
+        assertEquals("Deadline H-1", notifDomain.title)
+    }
+
+    @Test
+    fun reminderScheduler_and_imageHelper_computeExpectedValues() {
+        val now = LocalDateTime.of(2026, 12, 10, 10, 0, 0)
+        val futureDue = LocalDateTime.of(2026, 12, 12, 10, 0, 0)
+        val delayMs = ReminderScheduler.calculateReminderDelayMillis(futureDue, 1440, now)
+        assertEquals(24L * 60L * 60L * 1000L, delayMs)
+
+        val expiredDue = LocalDateTime.of(2026, 12, 8, 9, 0, 0)
+        assertNull(ReminderScheduler.calculateReminderDelayMillis(expiredDue, 1440, now))
+
+        assertEquals(1, ImageUploadHelper.calculateInSampleSize(800, 600, 1280, 1280))
+        assertEquals(2, ImageUploadHelper.calculateInSampleSize(4000, 3000, 1280, 1280))
     }
 }

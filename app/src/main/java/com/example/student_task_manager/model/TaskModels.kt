@@ -32,6 +32,34 @@ data class SubTask(
     val inProgress: Boolean = false
 )
 
+data class TaskAttachment(
+    val id: String = "",
+    val taskId: String = "",
+    val type: String = "file",
+    val displayName: String = "",
+    val urlOrPath: String = "",
+    val mimeType: String? = null,
+    val sizeBytes: Long? = null
+) {
+    val isImage: Boolean
+        get() = type.equals("image", ignoreCase = true) ||
+            (mimeType?.startsWith("image/", ignoreCase = true) == true)
+}
+
+data class NotificationItem(
+    val id: String = "",
+    val taskId: String? = null,
+    val taskTitle: String? = null,
+    val courseCode: String? = null,
+    val type: String = "deadline_custom",
+    val title: String = "",
+    val message: String = "",
+    val isRead: Boolean = false,
+    val scheduledAt: String? = null,
+    val sentAt: String? = null,
+    val createdAt: String? = null
+)
+
 data class TaskItem(
     val id: String = UUID.randomUUID().toString(),
     val title: String,
@@ -50,9 +78,12 @@ data class TaskItem(
     val reminderEnabled: Boolean = true,
     val repoLink: String = "",
     val attachmentName: String = "",
+    val attachments: List<TaskAttachment> = emptyList(),
     val subTasks: List<SubTask> = emptyList(),
     val courseId: Int = 1,
-    val apiProgressPercent: Int? = null
+    val apiProgressPercent: Int? = null,
+    val reminderOffsetMinutes: Int? = null,
+    val effectiveReminderMinutes: Int = 1440
 ) {
     val progressPercent: Int
         get() {
@@ -83,7 +114,8 @@ data class UserProfile(
     val nim: String = "2106012345",
     val semester: String = "Semester 5",
     val isActive: Boolean = true,
-    val email: String = "bagus.pratama@ui.ac.id"
+    val email: String = "bagus.pratama@ui.ac.id",
+    val avatarUrl: String = ""
 )
 
 data class AppPreferences(

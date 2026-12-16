@@ -2,10 +2,15 @@ package com.example.student_task_manager.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
+import com.example.student_task_manager.BuildConfig
 import com.example.student_task_manager.model.AppPreferences
 import com.example.student_task_manager.model.AppThemeMode
 import com.example.student_task_manager.model.CourseOption
+import com.example.student_task_manager.model.NotificationItem
 import com.example.student_task_manager.model.SubTask
+import com.example.student_task_manager.model.TaskAttachment
 import com.example.student_task_manager.model.TaskItem
 import com.example.student_task_manager.model.TaskPriority
 import com.example.student_task_manager.model.TaskStatus
@@ -13,24 +18,36 @@ import com.example.student_task_manager.model.UserProfile
 import com.example.student_task_manager.network.AddSubTaskRequest
 import com.example.student_task_manager.network.ApiClient
 import com.example.student_task_manager.network.BootstrapResponse
+import com.example.student_task_manager.network.CreateNotificationRequest
 import com.example.student_task_manager.network.LoginRequest
+import com.example.student_task_manager.network.PatchTaskReminderRequest
 import com.example.student_task_manager.network.RegisterRequest
+import com.example.student_task_manager.network.TaskDto
 import com.example.student_task_manager.network.toCreateRequest
 import com.example.student_task_manager.network.toDomain
 import com.example.student_task_manager.network.toUpdateRequest
+import com.example.student_task_manager.util.ImageUploadHelper
+import com.example.student_task_manager.worker.ReminderScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import retrofit2.Response
+import java.io.File
 import java.io.IOException
 import java.time.LocalDate
+import java.time.OffsetDateTime
 import java.util.UUID
 
 object TaskRepository {
+
+    const val BACKUP_APP_NAME = "Student Task Manager"
+    const val BACKUP_FORMAT_VERSION = 1
 
     private const val PREF_NAME = "student_task_manager_prefs"
     private const val KEY_TASKS = "tasks_json"
@@ -39,11 +56,14 @@ object TaskRepository {
     private const val KEY_COURSES = "courses_json"
     private const val KEY_AUTH_TOKEN = "auth_token"
     private const val KEY_IS_LOGGED_IN = "is_logged_in"
+    private const val KEY_NOTIFICATIONS = "notifications_json"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private var appContext: Context? = null
     private var prefs: SharedPreferences? = null
     private val tasks = mutableListOf<TaskItem>()
+    private val notifications = mutableListOf<NotificationItem>()
     private val courses = mutableListOf<CourseOption>().apply {
         addAll(defaultCourses())
     }
@@ -53,6 +73,8 @@ object TaskRepository {
     private var authToken: String? = null
     private var loggedIn: Boolean = false
     private val listeners = mutableSetOf<() -> Unit>()
+    private var sessionExpiredListener: (() -> Unit)? = null
+    private var sessionExpiryNotified = false
     private var initialized = false
 
     val courseOptions: List<CourseOption>
@@ -69,7 +91,8 @@ object TaskRepository {
 
     fun init(context: Context) {
         if (initialized) return
-        prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        appContext = context.applicationContext
+        prefs = appContext?.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         loadFromPrefs()
         ApiClient.authToken = authToken
         initialized = true
@@ -82,13 +105,26 @@ object TaskRepository {
 
     fun getAuthToken(): String? = authToken
 
+    /**
+     * Dipanggil ketika server menolak Bearer token (HTTP 401). Listener dipasang
+     * oleh Application agar pengguna diarahkan kembali ke layar login.
+     */
+    fun setSessionExpiredListener(listener: (() -> Unit)?) {
+        sessionExpiredListener = listener
+    }
+
     fun login(username: String, password: String, onResult: (Result<UserProfile>) -> Unit) {
         scope.launch {
             val result = runCatching {
                 val response = try {
                     ApiClient.service.login(LoginRequest(username = username, password = password))
                 } catch (e: IOException) {
-                    throw IllegalStateException("Tidak dapat terhubung ke server API. Pastikan server PHP (port 8080) sedang berjalan.")
+                    throw IllegalStateException(
+                        "Tidak dapat terhubung ke server API (${BuildConfig.API_BASE_URL}). " +
+                            "Pastikan backend PHP berjalan (start-backend.bat / php -S 0.0.0.0:8080 backend/index.php). " +
+                            "Emulator harus 10.0.2.2; HP fisik harus memakai IP laptop di Wi-Fi yang sama.",
+                        e
+                    )
                 }
 
                 if (!response.isSuccessful) {
@@ -141,7 +177,12 @@ object TaskRepository {
                 val response = try {
                     ApiClient.service.register(request)
                 } catch (e: IOException) {
-                    throw IllegalStateException("Tidak dapat terhubung ke server API. Pastikan server PHP (port 8080) sedang berjalan.")
+                    throw IllegalStateException(
+                        "Tidak dapat terhubung ke server API (${BuildConfig.API_BASE_URL}). " +
+                            "Pastikan backend PHP berjalan (start-backend.bat / php -S 0.0.0.0:8080 backend/index.php). " +
+                            "Emulator harus 10.0.2.2; HP fisik harus memakai IP laptop di Wi-Fi yang sama.",
+                        e
+                    )
                 }
 
                 if (!response.isSuccessful) {
@@ -207,6 +248,7 @@ object TaskRepository {
                 ApiClient.authToken = null
 
                 tasks.clear()
+                notifications.clear()
                 courses.clear()
                 courses.addAll(defaultCourses())
                 userProfile = UserProfile()
@@ -215,10 +257,12 @@ object TaskRepository {
                     ?.remove(KEY_AUTH_TOKEN)
                     ?.putBoolean(KEY_IS_LOGGED_IN, false)
                     ?.remove(KEY_TASKS)
+                    ?.remove(KEY_NOTIFICATIONS)
                     ?.remove(KEY_PROFILE)
                     ?.remove(KEY_COURSES)
                     ?.apply()
 
+                appContext?.let { ctx -> ReminderScheduler.syncAll(ctx) }
                 notifyListeners()
                 onComplete?.invoke()
             }
@@ -244,6 +288,15 @@ object TaskRepository {
     fun getUserProfile(): UserProfile = userProfile
 
     fun getAppPreferences(): AppPreferences = appPreferences
+
+    fun getNotifications(): List<NotificationItem> = notifications.toList()
+
+    private fun rescheduleRemindersIfReady() {
+        val ctx = appContext ?: return
+        if (isLoggedIn()) {
+            ReminderScheduler.syncAll(ctx)
+        }
+    }
 
     fun syncFromServer(onResult: ((Result<Unit>) -> Unit)? = null) {
         scope.launch {
@@ -291,7 +344,197 @@ object TaskRepository {
         tasks.clear()
         tasks.addAll(syncedTasks)
         saveTasks()
+
+        notifications.clear()
+        notifications.addAll(bootstrap.notifications.map { it.toDomain() })
+        saveNotifications()
+
+        rescheduleRemindersIfReady()
         notifyListeners()
+    }
+
+    data class RestoreSummary(
+        val tasksCreated: Int,
+        val tasksUpdated: Int,
+        val subTasksRestored: Int,
+        val attachmentsSkipped: Int
+    )
+
+    /**
+     * Membentuk isi file cadangan (.json) dari data akun yang sedang login:
+     * profil, preferensi, daftar mata kuliah, dan seluruh tugas beserta
+     * subtugas serta metadata lampirannya.
+     */
+    fun buildBackupJson(): String {
+        val root = JSONObject().apply {
+            put("app", BACKUP_APP_NAME)
+            put("format_version", BACKUP_FORMAT_VERSION)
+            put("exported_at", OffsetDateTime.now().withNano(0).toString())
+            put("account", JSONObject().apply {
+                put("username", userProfile.username)
+                put("name", userProfile.name)
+                put("email", userProfile.email)
+            })
+            put("profile", profileToJson())
+            put("preferences", preferencesToJson())
+            put("courses", coursesToJson())
+            put(
+                "tasks",
+                JSONArray().apply {
+                    tasks.forEach { put(taskToJson(it)) }
+                }
+            )
+        }
+        return root.toString(2)
+    }
+
+    /**
+     * Memulihkan cadangan ke akun yang sedang login. Tugas yang belum ada di
+     * server dibuat baru, tugas yang sudah ada diperbarui, lalu subtugas
+     * dipulihkan lewat endpoint subtugas. File foto lampiran tidak ikut karena
+     * file biner tidak disimpan di dalam JSON.
+     */
+    fun restoreBackup(json: String, onResult: (Result<RestoreSummary>) -> Unit) {
+        if (!isLoggedIn()) {
+            onResult(Result.failure(IllegalStateException("Sesi login tidak valid. Silakan login ulang.")))
+            return
+        }
+
+        val root = runCatching { JSONObject(json) }.getOrElse { error ->
+            onResult(Result.failure(IllegalArgumentException("File cadangan tidak valid atau rusak.", error)))
+            return
+        }
+
+        val formatVersion = root.optInt("format_version", root.optInt("version", 0))
+        if (formatVersion != BACKUP_FORMAT_VERSION) {
+            onResult(
+                Result.failure(
+                    IllegalArgumentException("Versi file cadangan ($formatVersion) tidak didukung aplikasi ini.")
+                )
+            )
+            return
+        }
+
+        scope.launch {
+            val result = runCatching {
+                var tasksCreated = 0
+                var tasksUpdated = 0
+                var subTasksRestored = 0
+                var attachmentsSkipped = 0
+
+                root.optJSONObject("profile")?.let { obj ->
+                    val restored = userProfile.copy(
+                        name = obj.optString("name", userProfile.name),
+                        major = obj.optString("major", userProfile.major),
+                        university = obj.optString("university", userProfile.university),
+                        nim = obj.optString("nim", userProfile.nim),
+                        semester = obj.optString("semester", userProfile.semester),
+                        isActive = obj.optBoolean("isActive", userProfile.isActive),
+                        email = obj.optString("email", userProfile.email)
+                    )
+                    val response = ApiClient.service.updateProfile(restored.toUpdateRequest())
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException(parseApiError(response))
+                    }
+                    userProfile = response.body()?.toDomain() ?: restored
+                    saveProfile()
+                }
+
+                root.optJSONObject("preferences")?.let { obj ->
+                    val restored = AppPreferences(
+                        deadlineReminder = obj.optBoolean("deadlineReminder", appPreferences.deadlineReminder),
+                        dailySummary = obj.optBoolean("dailySummary", appPreferences.dailySummary),
+                        reminderInterval = obj.optString("reminderInterval", appPreferences.reminderInterval),
+                        themeMode = AppThemeMode.fromPref(
+                            obj.optInt("themeMode", appPreferences.themeMode.prefValue)
+                        ),
+                        googleCalendarSynced = obj.optBoolean(
+                            "googleCalendarSynced",
+                            appPreferences.googleCalendarSynced
+                        )
+                    )
+                    val response = ApiClient.service.updatePreferences(
+                        restored.toUpdateRequest(dailySummaryTime)
+                    )
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException(parseApiError(response))
+                    }
+                    appPreferences = restored
+                    savePreferences()
+                }
+
+                val tasksArray = root.optJSONArray("tasks") ?: JSONArray()
+                for (index in 0 until tasksArray.length()) {
+                    val taskJson = tasksArray.optJSONObject(index) ?: continue
+                    val task = taskFromJson(taskJson)
+                    val courseId = resolveRestoreCourseId(task)
+                    val numericId = task.id.toIntOrNull()
+                    val existsOnServer = numericId != null && numericId > 0 &&
+                        tasks.any { it.id == numericId.toString() }
+
+                    if (existsOnServer) {
+                        val response = ApiClient.service.updateTask(numericId!!, task.toUpdateRequest(courseId))
+                        if (!response.isSuccessful) {
+                            throw IllegalStateException("${parseApiError(response)} (${task.title})")
+                        }
+                        response.body()?.let { dto -> upsertTaskInMemory(dto.toDomain(task)) }
+                        tasksUpdated++
+                    } else {
+                        val response = ApiClient.service.createTask(task.toCreateRequest(courseId))
+                        if (!response.isSuccessful) {
+                            throw IllegalStateException("${parseApiError(response)} (${task.title})")
+                        }
+                        val createdDto = response.body()
+                            ?: throw IllegalStateException("Respons server kosong untuk ${task.title}")
+                        tasks.add(0, createdDto.toDomain())
+                        tasksCreated++
+                        attachmentsSkipped += task.attachments.size
+
+                        var latestDto: TaskDto? = null
+                        task.subTasks.forEach { subTask ->
+                            val subResponse = ApiClient.service.addSubTask(
+                                createdDto.id,
+                                AddSubTaskRequest(subTask.title)
+                            )
+                            if (subResponse.isSuccessful) {
+                                subTasksRestored++
+                                subResponse.body()?.let { latestDto = it }
+                            }
+                        }
+
+                        val serverSubTasks = latestDto?.subtasks.orEmpty()
+                        task.subTasks.filter { it.isCompleted }.forEach { subTask ->
+                            val match = serverSubTasks.firstOrNull {
+                                it.judul == subTask.title && it.status != "selesai"
+                            }
+                            if (match != null) {
+                                runCatching {
+                                    ApiClient.service.toggleSubTask(createdDto.id, match.id)
+                                }
+                            }
+                        }
+                        latestDto?.let { dto -> upsertTaskInMemory(dto.toDomain(task)) }
+                    }
+                }
+
+                saveTasks()
+                rescheduleRemindersIfReady()
+                RestoreSummary(tasksCreated, tasksUpdated, subTasksRestored, attachmentsSkipped)
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { notifyListeners() }
+                onResult(result)
+            }
+        }
+    }
+
+    private fun resolveRestoreCourseId(task: TaskItem): Int {
+        val byCode = courses.firstOrNull { it.code.equals(task.courseCode, ignoreCase = true) }
+        if (byCode != null && byCode.id > 0) return byCode.id
+        val byId = courses.firstOrNull { it.id == task.courseId }
+        if (byId != null && byId.id > 0) return byId.id
+        return courses.firstOrNull()?.id?.takeIf { it > 0 } ?: 1
     }
 
     fun fetchTaskDetail(taskId: String, onResult: ((Result<TaskItem>) -> Unit)? = null) {
@@ -342,6 +585,7 @@ object TaskRepository {
                 result.onSuccess { created ->
                     tasks.add(0, created)
                     saveTasks()
+                    rescheduleRemindersIfReady()
                     notifyListeners()
                     onResult?.invoke(Result.success(created))
                 }.onFailure { error ->
@@ -375,6 +619,7 @@ object TaskRepository {
                 result.onSuccess { serverTask ->
                     upsertTaskInMemory(serverTask)
                     saveTasks()
+                    rescheduleRemindersIfReady()
                     notifyListeners()
                     onResult?.invoke(Result.success(serverTask))
                 }.onFailure { error ->
@@ -402,6 +647,7 @@ object TaskRepository {
             withContext(Dispatchers.Main) {
                 result.onSuccess {
                     tasks.removeAll { it.id == taskId }
+                    appContext?.let { ctx -> ReminderScheduler.cancelTaskReminder(ctx, taskId) }
                     saveTasks()
                     notifyListeners()
                     onResult?.invoke(Result.success(Unit))
@@ -434,6 +680,7 @@ object TaskRepository {
                 result.onSuccess { serverTask ->
                     upsertTaskInMemory(serverTask)
                     saveTasks()
+                    rescheduleRemindersIfReady()
                     notifyListeners()
                     onResult?.invoke(Result.success(serverTask))
                 }.onFailure { error ->
@@ -470,6 +717,7 @@ object TaskRepository {
                 result.onSuccess { serverTask ->
                     upsertTaskInMemory(serverTask)
                     saveTasks()
+                    rescheduleRemindersIfReady()
                     notifyListeners()
                     onResult?.invoke(Result.success(serverTask))
                 }.onFailure { error ->
@@ -505,6 +753,7 @@ object TaskRepository {
                 result.onSuccess { serverTask ->
                     upsertTaskInMemory(serverTask)
                     saveTasks()
+                    rescheduleRemindersIfReady()
                     notifyListeners()
                     onResult?.invoke(Result.success(serverTask))
                 }.onFailure { error ->
@@ -542,6 +791,7 @@ object TaskRepository {
                 result.onSuccess { serverTask ->
                     upsertTaskInMemory(serverTask)
                     saveTasks()
+                    rescheduleRemindersIfReady()
                     notifyListeners()
                     onResult?.invoke(Result.success(serverTask))
                 }.onFailure { error ->
@@ -600,6 +850,59 @@ object TaskRepository {
         }
     }
 
+    fun uploadProfileAvatar(
+        imageFile: File,
+        displayName: String,
+        onResult: ((Result<UserProfile>) -> Unit)? = null
+    ) {
+        if (!isLoggedIn()) {
+            onResult?.invoke(
+                Result.failure(IllegalStateException("Sesi login tidak valid. Silakan login ulang."))
+            )
+            return
+        }
+
+        scope.launch {
+            val result = runCatching {
+                val part = ImageUploadHelper.toMultipartPart(imageFile, "file")
+                val nameBody = displayName.trim()
+                    .ifBlank { imageFile.name }
+                    .toRequestBody("text/plain".toMediaType())
+
+                val response = try {
+                    ApiClient.service.uploadProfileAvatar(part, nameBody)
+                } catch (e: IOException) {
+                    throw IllegalStateException(
+                        "Tidak bisa menghubungi server API (${BuildConfig.API_BASE_URL}). " +
+                            "Pastikan backend PHP sudah berjalan dan perangkat/emulator terhubung.",
+                        e
+                    )
+                }
+
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(parseApiError(response))
+                }
+
+                val dto = response.body()?.profile
+                    ?: throw IllegalStateException("Respons unggah foto profil kosong")
+                dto.toDomain()
+            }.also {
+                runCatching { imageFile.delete() }
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { updated ->
+                    userProfile = updated
+                    saveProfile()
+                    notifyListeners()
+                    onResult?.invoke(Result.success(updated))
+                }.onFailure { error ->
+                    onResult?.invoke(Result.failure(error))
+                }
+            }
+        }
+    }
+
     fun updatePreferences(
         newPrefs: AppPreferences,
         onResult: ((Result<AppPreferences>) -> Unit)? = null
@@ -624,10 +927,233 @@ object TaskRepository {
                 result.onSuccess { serverPrefs ->
                     appPreferences = serverPrefs
                     savePreferences()
+                    rescheduleRemindersIfReady()
                     notifyListeners()
                     onResult?.invoke(Result.success(serverPrefs))
                 }.onFailure { error ->
                     onResult?.invoke(Result.failure(error))
+                }
+            }
+        }
+    }
+
+    fun uploadTaskAttachment(
+        taskId: String,
+        imageFile: File,
+        displayName: String,
+        onResult: ((Result<TaskItem>) -> Unit)? = null
+    ) {
+        val numericTaskId = taskId.toIntOrNull()
+        if (numericTaskId == null || numericTaskId <= 0) {
+            onResult?.invoke(Result.failure(IllegalStateException("Tugas belum tersinkron dengan server")))
+            return
+        }
+        if (!isLoggedIn()) {
+            onResult?.invoke(
+                Result.failure(IllegalStateException("Sesi login tidak valid. Silakan login ulang."))
+            )
+            return
+        }
+
+        val existing = getTaskById(taskId)
+        scope.launch {
+            val result = runCatching {
+                val part = ImageUploadHelper.toMultipartPart(imageFile, "file")
+                val nameBody = displayName.trim()
+                    .ifBlank { imageFile.name }
+                    .toRequestBody("text/plain".toMediaType())
+
+                val response = try {
+                    ApiClient.service.uploadTaskAttachment(numericTaskId, part, nameBody)
+                } catch (e: IOException) {
+                    throw IllegalStateException(
+                        "Tidak bisa menghubungi server API (${BuildConfig.API_BASE_URL}). " +
+                            "Pastikan backend PHP sudah berjalan dan perangkat/emulator terhubung.",
+                        e
+                    )
+                }
+
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(parseApiError(response))
+                }
+
+                val dto = response.body()?.task
+                    ?: throw IllegalStateException("Respons unggahan kosong")
+                dto.toDomain(existing)
+            }.also {
+                runCatching { imageFile.delete() }
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { serverTask ->
+                    upsertTaskInMemory(serverTask)
+                    saveTasks()
+                    notifyListeners()
+                    onResult?.invoke(Result.success(serverTask))
+                }.onFailure { error ->
+                    onResult?.invoke(Result.failure(error))
+                }
+            }
+        }
+    }
+
+    fun deleteTaskAttachment(
+        taskId: String,
+        attachmentId: String,
+        onResult: ((Result<TaskItem>) -> Unit)? = null
+    ) {
+        val numericTaskId = taskId.toIntOrNull()
+        val numericAttId = attachmentId.toIntOrNull()
+        if (numericTaskId == null || numericTaskId <= 0 || numericAttId == null || numericAttId <= 0) {
+            onResult?.invoke(Result.failure(IllegalStateException("Lampiran belum tersinkron dengan server")))
+            return
+        }
+
+        val existing = getTaskById(taskId)
+        scope.launch {
+            val result = runCatching {
+                val response = ApiClient.service.deleteTaskAttachment(numericTaskId, numericAttId)
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(parseApiError(response))
+                }
+                val dto = response.body()?.task
+                    ?: throw IllegalStateException("Respons server kosong")
+                dto.toDomain(existing)
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { serverTask ->
+                    upsertTaskInMemory(serverTask)
+                    saveTasks()
+                    notifyListeners()
+                    onResult?.invoke(Result.success(serverTask))
+                }.onFailure { error ->
+                    onResult?.invoke(Result.failure(error))
+                }
+            }
+        }
+    }
+
+    fun patchTaskReminder(
+        taskId: String,
+        enabled: Boolean,
+        offsetMinutes: Int?,
+        onResult: ((Result<TaskItem>) -> Unit)? = null
+    ) {
+        val numericTaskId = taskId.toIntOrNull()
+        if (numericTaskId == null || numericTaskId <= 0) {
+            onResult?.invoke(Result.failure(IllegalStateException("Tugas belum tersinkron dengan server")))
+            return
+        }
+
+        val existing = getTaskById(taskId)
+        scope.launch {
+            val result = runCatching {
+                val response = ApiClient.service.patchTaskReminder(
+                    numericTaskId,
+                    PatchTaskReminderRequest(
+                        is_reminder_aktif = if (enabled) 1 else 0,
+                        reminder_offset_menit = offsetMinutes
+                    )
+                )
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(parseApiError(response))
+                }
+                val dto = response.body() ?: throw IllegalStateException("Respons server kosong")
+                dto.toDomain(existing)
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { serverTask ->
+                    upsertTaskInMemory(serverTask)
+                    saveTasks()
+                    rescheduleRemindersIfReady()
+                    notifyListeners()
+                    onResult?.invoke(Result.success(serverTask))
+                }.onFailure { error ->
+                    onResult?.invoke(Result.failure(error))
+                }
+            }
+        }
+    }
+
+    fun fetchNotifications(onResult: ((Result<List<NotificationItem>>) -> Unit)? = null) {
+        scope.launch {
+            val result = runCatching {
+                val response = ApiClient.service.getNotifications(limit = 30)
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(parseApiError(response))
+                }
+                response.body().orEmpty().map { it.toDomain() }
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { list ->
+                    notifications.clear()
+                    notifications.addAll(list)
+                    saveNotifications()
+                    notifyListeners()
+                    onResult?.invoke(Result.success(list))
+                }.onFailure { error ->
+                    onResult?.invoke(Result.failure(error))
+                }
+            }
+        }
+    }
+
+    fun markAllNotificationsRead(onResult: ((Result<Int>) -> Unit)? = null) {
+        scope.launch {
+            val result = runCatching {
+                val response = ApiClient.service.markNotificationRead("all")
+                if (!response.isSuccessful) {
+                    throw IllegalStateException(parseApiError(response))
+                }
+                response.body()?.jumlah_diperbarui ?: 0
+            }
+
+            withContext(Dispatchers.Main) {
+                result.onSuccess { updatedCount ->
+                    val updated = notifications.map { it.copy(isRead = true) }
+                    notifications.clear()
+                    notifications.addAll(updated)
+                    saveNotifications()
+                    notifyListeners()
+                    onResult?.invoke(Result.success(updatedCount))
+                }.onFailure { error ->
+                    onResult?.invoke(Result.failure(error))
+                }
+            }
+        }
+    }
+
+    suspend fun recordTriggeredNotificationBlocking(
+        taskId: Int?,
+        type: String,
+        title: String,
+        message: String,
+        scheduledAt: String? = null,
+        sentAt: String? = null
+    ) {
+        if (!isLoggedIn()) return
+        runCatching {
+            val response = ApiClient.service.createNotification(
+                CreateNotificationRequest(
+                    task_id = taskId,
+                    tipe = type,
+                    judul = title,
+                    pesan = message,
+                    dijadwalkan_at = scheduledAt,
+                    terkirim_at = sentAt
+                )
+            )
+            if (response.isSuccessful) {
+                response.body()?.toDomain()?.let { saved ->
+                    withContext(Dispatchers.Main) {
+                        notifications.removeAll { it.id == saved.id }
+                        notifications.add(0, saved)
+                        saveNotifications()
+                        notifyListeners()
+                    }
                 }
             }
         }
@@ -652,6 +1178,16 @@ object TaskRepository {
     }
 
     private fun parseApiError(response: Response<*>): String {
+        val path = runCatching { response.raw().request.url.encodedPath }.getOrDefault("")
+        val isAuthAttempt = path.endsWith("/auth/login") || path.endsWith("/auth/register")
+
+        // Token tersimpan bisa saja sudah tidak berlaku (mis. login ulang dari
+        // Postman/perangkat lain atau database di-reset). Tangani 401 secara
+        // terpusat agar pengguna diminta login ulang, bukan gagal terus.
+        if (response.code() == 401 && !isAuthAttempt) {
+            expireSession()
+        }
+
         val raw = runCatching { response.errorBody()?.string() }.getOrNull().orEmpty()
         if (raw.isNotBlank()) {
             val message = runCatching { JSONObject(raw).optString("pesan") }.getOrNull()
@@ -660,6 +1196,46 @@ object TaskRepository {
             }
         }
         return "Gagal terhubung ke server (HTTP ${response.code()})"
+    }
+
+    /**
+     * Membersihkan token/sesi lokal lalu memberi tahu Application untuk membuka
+     * layar login. Dijalankan di main thread karena mengubah state yang dibaca UI.
+     */
+    private fun expireSession() {
+        if (sessionExpiryNotified) return
+        sessionExpiryNotified = true
+
+        Handler(Looper.getMainLooper()).post {
+            if (authToken.isNullOrBlank() && !loggedIn) {
+                sessionExpiryNotified = false
+                return@post
+            }
+
+            authToken = null
+            loggedIn = false
+            ApiClient.authToken = null
+
+            tasks.clear()
+            notifications.clear()
+            courses.clear()
+            courses.addAll(defaultCourses())
+            userProfile = UserProfile()
+
+            prefs?.edit()
+                ?.remove(KEY_AUTH_TOKEN)
+                ?.putBoolean(KEY_IS_LOGGED_IN, false)
+                ?.remove(KEY_TASKS)
+                ?.remove(KEY_NOTIFICATIONS)
+                ?.remove(KEY_PROFILE)
+                ?.remove(KEY_COURSES)
+                ?.apply()
+
+            appContext?.let { ctx -> ReminderScheduler.syncAll(ctx) }
+            notifyListeners()
+            sessionExpiredListener?.invoke()
+            sessionExpiryNotified = false
+        }
     }
 
     private fun loadFromPrefs() {
@@ -726,7 +1302,8 @@ object TaskRepository {
                     nim = obj.optString("nim", userProfile.nim),
                     semester = obj.optString("semester", userProfile.semester),
                     isActive = obj.optBoolean("isActive", true),
-                    email = obj.optString("email", userProfile.email)
+                    email = obj.optString("email", userProfile.email),
+                    avatarUrl = obj.optString("avatarUrl", userProfile.avatarUrl)
                 )
             }
         }
@@ -744,21 +1321,36 @@ object TaskRepository {
                 )
             }
         }
+
+        val notifJson = sp.getString(KEY_NOTIFICATIONS, null)
+        if (!notifJson.isNullOrBlank()) {
+            runCatching {
+                val arr = JSONArray(notifJson)
+                notifications.clear()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    notifications.add(
+                        NotificationItem(
+                            id = o.optString("id", ""),
+                            taskId = if (o.has("taskId") && !o.isNull("taskId")) o.optString("taskId") else null,
+                            taskTitle = if (o.has("taskTitle") && !o.isNull("taskTitle")) o.optString("taskTitle") else null,
+                            courseCode = if (o.has("courseCode") && !o.isNull("courseCode")) o.optString("courseCode") else null,
+                            type = o.optString("type", "deadline_custom"),
+                            title = o.optString("title", ""),
+                            message = o.optString("message", ""),
+                            isRead = o.optBoolean("isRead", false),
+                            scheduledAt = if (o.has("scheduledAt") && !o.isNull("scheduledAt")) o.optString("scheduledAt") else null,
+                            sentAt = if (o.has("sentAt") && !o.isNull("sentAt")) o.optString("sentAt") else null,
+                            createdAt = if (o.has("createdAt") && !o.isNull("createdAt")) o.optString("createdAt") else null
+                        )
+                    )
+                }
+            }
+        }
     }
 
     private fun saveCourses() {
-        val arr = JSONArray()
-        courses.forEach { course ->
-            arr.put(
-                JSONObject().apply {
-                    put("id", course.id)
-                    put("code", course.code)
-                    put("name", course.name)
-                    put("lecturer", course.lecturer)
-                }
-            )
-        }
-        prefs?.edit()?.putString(KEY_COURSES, arr.toString())?.apply()
+        prefs?.edit()?.putString(KEY_COURSES, coursesToJson().toString())?.apply()
     }
 
     private fun saveTasks() {
@@ -768,28 +1360,64 @@ object TaskRepository {
     }
 
     private fun saveProfile() {
-        val obj = JSONObject().apply {
-            put("username", userProfile.username)
-            put("name", userProfile.name)
-            put("major", userProfile.major)
-            put("university", userProfile.university)
-            put("nim", userProfile.nim)
-            put("semester", userProfile.semester)
-            put("isActive", userProfile.isActive)
-            put("email", userProfile.email)
-        }
-        prefs?.edit()?.putString(KEY_PROFILE, obj.toString())?.apply()
+        prefs?.edit()?.putString(KEY_PROFILE, profileToJson().toString())?.apply()
     }
 
     private fun savePreferences() {
-        val obj = JSONObject().apply {
-            put("deadlineReminder", appPreferences.deadlineReminder)
-            put("dailySummary", appPreferences.dailySummary)
-            put("reminderInterval", appPreferences.reminderInterval)
-            put("themeMode", appPreferences.themeMode.prefValue)
-            put("googleCalendarSynced", appPreferences.googleCalendarSynced)
+        prefs?.edit()?.putString(KEY_PREFS, preferencesToJson().toString())?.apply()
+    }
+
+    private fun coursesToJson(): JSONArray = JSONArray().apply {
+        courses.forEach { course ->
+            put(
+                JSONObject().apply {
+                    put("id", course.id)
+                    put("code", course.code)
+                    put("name", course.name)
+                    put("lecturer", course.lecturer)
+                }
+            )
         }
-        prefs?.edit()?.putString(KEY_PREFS, obj.toString())?.apply()
+    }
+
+    private fun profileToJson(): JSONObject = JSONObject().apply {
+        put("username", userProfile.username)
+        put("name", userProfile.name)
+        put("major", userProfile.major)
+        put("university", userProfile.university)
+        put("nim", userProfile.nim)
+        put("semester", userProfile.semester)
+        put("isActive", userProfile.isActive)
+        put("email", userProfile.email)
+        put("avatarUrl", userProfile.avatarUrl)
+    }
+
+    private fun preferencesToJson(): JSONObject = JSONObject().apply {
+        put("deadlineReminder", appPreferences.deadlineReminder)
+        put("dailySummary", appPreferences.dailySummary)
+        put("reminderInterval", appPreferences.reminderInterval)
+        put("themeMode", appPreferences.themeMode.prefValue)
+        put("googleCalendarSynced", appPreferences.googleCalendarSynced)
+    }
+
+    private fun saveNotifications() {
+        val arr = JSONArray()
+        notifications.take(30).forEach { n ->
+            arr.put(JSONObject().apply {
+                put("id", n.id)
+                if (n.taskId != null) put("taskId", n.taskId)
+                if (n.taskTitle != null) put("taskTitle", n.taskTitle)
+                if (n.courseCode != null) put("courseCode", n.courseCode)
+                put("type", n.type)
+                put("title", n.title)
+                put("message", n.message)
+                put("isRead", n.isRead)
+                if (n.scheduledAt != null) put("scheduledAt", n.scheduledAt)
+                if (n.sentAt != null) put("sentAt", n.sentAt)
+                if (n.createdAt != null) put("createdAt", n.createdAt)
+            })
+        }
+        prefs?.edit()?.putString(KEY_NOTIFICATIONS, arr.toString())?.apply()
     }
 
     private fun taskToJson(task: TaskItem): JSONObject = JSONObject().apply {
@@ -811,9 +1439,26 @@ object TaskRepository {
         put("reminderEnabled", task.reminderEnabled)
         put("repoLink", task.repoLink)
         put("attachmentName", task.attachmentName)
+        if (task.reminderOffsetMinutes != null) {
+            put("reminderOffsetMinutes", task.reminderOffsetMinutes)
+        }
+        put("effectiveReminderMinutes", task.effectiveReminderMinutes)
         if (task.apiProgressPercent != null) {
             put("apiProgressPercent", task.apiProgressPercent)
         }
+        val attArr = JSONArray()
+        task.attachments.forEach { att ->
+            attArr.put(JSONObject().apply {
+                put("id", att.id)
+                put("taskId", att.taskId)
+                put("type", att.type)
+                put("displayName", att.displayName)
+                put("urlOrPath", att.urlOrPath)
+                if (att.mimeType != null) put("mimeType", att.mimeType)
+                if (att.sizeBytes != null) put("sizeBytes", att.sizeBytes)
+            })
+        }
+        put("attachments", attArr)
         val subArr = JSONArray()
         task.subTasks.forEach { sub ->
             subArr.put(JSONObject().apply {
@@ -842,6 +1487,24 @@ object TaskRepository {
                 )
             }
         }
+        val atts = mutableListOf<TaskAttachment>()
+        val attArr = obj.optJSONArray("attachments")
+        if (attArr != null) {
+            for (i in 0 until attArr.length()) {
+                val a = attArr.getJSONObject(i)
+                atts.add(
+                    TaskAttachment(
+                        id = a.optString("id", ""),
+                        taskId = a.optString("taskId", ""),
+                        type = a.optString("type", "file"),
+                        displayName = a.optString("displayName", ""),
+                        urlOrPath = a.optString("urlOrPath", ""),
+                        mimeType = if (a.has("mimeType") && !a.isNull("mimeType")) a.optString("mimeType") else null,
+                        sizeBytes = if (a.has("sizeBytes") && !a.isNull("sizeBytes")) a.optLong("sizeBytes") else null
+                    )
+                )
+            }
+        }
         return TaskItem(
             id = obj.optString("id", UUID.randomUUID().toString()),
             title = obj.optString("title", ""),
@@ -860,9 +1523,12 @@ object TaskRepository {
             reminderEnabled = obj.optBoolean("reminderEnabled", true),
             repoLink = obj.optString("repoLink", ""),
             attachmentName = obj.optString("attachmentName", ""),
+            attachments = atts,
             subTasks = subs,
             courseId = obj.optInt("courseId", 1),
-            apiProgressPercent = if (obj.has("apiProgressPercent")) obj.optInt("apiProgressPercent") else null
+            apiProgressPercent = if (obj.has("apiProgressPercent")) obj.optInt("apiProgressPercent") else null,
+            reminderOffsetMinutes = if (obj.has("reminderOffsetMinutes") && !obj.isNull("reminderOffsetMinutes")) obj.optInt("reminderOffsetMinutes") else null,
+            effectiveReminderMinutes = obj.optInt("effectiveReminderMinutes", 1440)
         )
     }
 
